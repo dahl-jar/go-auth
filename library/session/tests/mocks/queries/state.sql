@@ -1,0 +1,1 @@
+SELECT credential_version, (SELECT count(*) FROM refresh_token WHERE user_id=$1 AND revoked_at IS NULL) FROM app_user WHERE user_id=$1

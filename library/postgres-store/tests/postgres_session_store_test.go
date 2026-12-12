@@ -15,44 +15,8 @@ import (
 
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
+	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/session"
-)
-
-const (
-	seedToken = `INSERT INTO refresh_token (token_hash, user_id, expires_at, issued_at, persistent)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING refresh_token_id;`
-	probeUser = `SELECT 1
-FROM app_user
-WHERE user_id = $1
-FOR UPDATE NOWAIT;`
-	probeToken = `SELECT refresh_token_id
-FROM refresh_token
-WHERE refresh_token_id = $1
-FOR UPDATE NOWAIT;`
-	readUser = `SELECT password_hash,
-       credential_version
-FROM app_user
-WHERE user_id = $1;`
-	readTokens = `SELECT refresh_token_id,
-       token_hash,
-       user_id,
-       issued_at,
-       expires_at,
-       persistent,
-       revoked_at,
-       replaced_by
-FROM refresh_token
-ORDER BY refresh_token_id;`
-	lockUnavailable = "55P03"
-	duplicateKey    = "23505"
-	contenders      = 2
-	testTimeout     = 10 * time.Second
-	version         = 7
-	domain          = "@example.test"
-	holdUser        = "SELECT user_id FROM app_user WHERE user_id = $1 FOR UPDATE"
-	waiting         = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
-	offset          = "ALTER TABLE refresh_token ALTER COLUMN refresh_token_id RESTART WITH 101"
 )
 
 var (
@@ -69,13 +33,13 @@ type fixture struct {
 }
 
 func person() postgresstoretest.User {
-	return postgresstoretest.User{Username: rand.Text() + domain, Email: strings.ToLower(rand.Text()) + domain, PasswordHash: rand.Text(), EmailVerified: true, CredentialVersion: version}
+	return postgresstoretest.User{Username: rand.Text() + mocks.Domain, Email: strings.ToLower(rand.Text()) + mocks.Domain, PasswordHash: rand.Text(), EmailVerified: true, CredentialVersion: mocks.Version}
 }
 
 func setup(t *testing.T) fixture {
 	t.Helper()
 	pool := postgresstoretest.NewPool(t)
-	_, err := pool.Exec(t.Context(), offset)
+	_, err := pool.Exec(t.Context(), mocks.Offset)
 	check(t, err)
 	u := person()
 	return fixture{pool, postgresstore.New(pool), postgresstoretest.InsertUser(t, pool, u), u}
@@ -95,7 +59,7 @@ func tokenFor(id int64) session.NewRefreshToken {
 func addToken(t *testing.T, pool *pgxpool.Pool, token session.NewRefreshToken) int64 {
 	t.Helper()
 	var id int64
-	check(t, pool.QueryRow(t.Context(), seedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&id))
+	check(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&id))
 	return id
 }
 
@@ -114,7 +78,7 @@ func (f fixture) seed(t *testing.T, id int64) record {
 
 func (f fixture) rows(t *testing.T, want ...record) {
 	t.Helper()
-	rows, err := f.pool.Query(t.Context(), readTokens)
+	rows, err := f.pool.Query(t.Context(), mocks.ReadTokens)
 	check(t, err)
 	defer rows.Close()
 	var n int
@@ -155,10 +119,10 @@ func hasCode(err error, code string) bool {
 
 func (f fixture) bounded(t *testing.T) context.Context {
 	t.Helper()
-	if f.pool.Config().MaxConns != contenders {
+	if f.pool.Config().MaxConns != mocks.Contenders {
 		t.Fatal("wrong pool size")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), testTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), mocks.TestTimeout)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -174,7 +138,7 @@ func TestShouldReadLiveVersion(t *testing.T) {
 	f := setup(t)
 	v, err := f.store.CredentialVersion(t.Context(), f.id)
 	check(t, err)
-	if v != version {
+	if v != mocks.Version {
 		t.Errorf("got version %d", v)
 	}
 	for _, id := range []int64{0, f.deleted(t)} {
@@ -195,7 +159,7 @@ func (f fixture) lookup(t *testing.T, email string) session.StoredUser {
 		if err != nil {
 			return err
 		}
-		if !hasCode(probe(ctx, f.pool, probeUser, locked.ID), lockUnavailable) {
+		if !hasCode(probe(ctx, f.pool, mocks.ProbeUser, locked.ID), mocks.LockUnavailable) {
 			t.Error("user row unlocked")
 		}
 		got, err := f.store.UserByIdentifier(ctx, username, email)
@@ -213,7 +177,7 @@ func TestShouldPreferUsername(t *testing.T) {
 	u.Email = strings.ToLower(f.user.Username)
 	postgresstoretest.InsertUser(t, f.pool, u)
 	got := f.lookup(t, u.Email)
-	if got != (session.StoredUser{ID: f.id, PasswordHash: f.user.PasswordHash, EmailVerified: true, CredentialVersion: version}) {
+	if got != (session.StoredUser{ID: f.id, PasswordHash: f.user.PasswordHash, EmailVerified: true, CredentialVersion: mocks.Version}) {
 		t.Error("incorrect username match")
 	}
 }
@@ -278,14 +242,14 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if deleted || id != f.id || v != version || !hasCode(probe(ctx, f.pool, probeUser, id), lockUnavailable) {
+		if deleted || id != f.id || v != mocks.Version || !hasCode(probe(ctx, f.pool, mocks.ProbeUser, id), mocks.LockUnavailable) {
 			t.Error("owner lock or version missing")
 		}
-		if err := probe(ctx, f.pool, probeToken, r.id); err != nil {
+		if err := probe(ctx, f.pool, mocks.ProbeToken, r.id); err != nil {
 			return err
 		}
 		row, err := tx.LockRefreshToken(ctx, r.TokenHash)
-		if row.ID != r.id || !hasCode(probe(ctx, f.pool, probeToken, r.id), lockUnavailable) {
+		if row.ID != r.id || !hasCode(probe(ctx, f.pool, mocks.ProbeToken, r.id), mocks.LockUnavailable) {
 			t.Error("token lock missing")
 		}
 		return err
@@ -314,8 +278,8 @@ func TestShouldKeepCredentialVersion(t *testing.T) {
 	check(t, f.store.InTransaction(ctx, func(tx session.Tx) error { return tx.ReplacePasswordHash(ctx, f.id, hash) }))
 	var got string
 	var v int
-	check(t, f.pool.QueryRow(ctx, readUser, f.id).Scan(&got, &v))
-	if got != hash || v != version {
+	check(t, f.pool.QueryRow(ctx, mocks.ReadUser, f.id).Scan(&got, &v))
+	if got != hash || v != mocks.Version {
 		t.Error("hash or version incorrect")
 	}
 }
@@ -341,7 +305,7 @@ func TestShouldReportDuplicateHash(t *testing.T) {
 	ctx := t.Context()
 	r := f.seed(t, f.id)
 	err := f.store.InTransaction(ctx, func(tx session.Tx) error { _, err := tx.InsertRefreshToken(ctx, r.NewRefreshToken); return err })
-	if !hasCode(err, duplicateKey) {
+	if !hasCode(err, mocks.DuplicateKey) {
 		t.Errorf("duplicate: %v", err)
 	}
 	f.rows(t, r)
@@ -383,9 +347,9 @@ func TestShouldRevokeOnce(t *testing.T) {
 			if !changed {
 				t.Error("token was not revoked")
 			}
-			err = probe(ctx, f.pool, probeUser, r.UserID)
-			if !hasCode(err, lockUnavailable) {
-				t.Errorf("owner lock = %v, want SQLSTATE %s", err, lockUnavailable)
+			err = probe(ctx, f.pool, mocks.ProbeUser, r.UserID)
+			if !hasCode(err, mocks.LockUnavailable) {
+				t.Errorf("owner lock = %v, want SQLSTATE %s", err, mocks.LockUnavailable)
 			}
 			return nil
 		}))
@@ -451,8 +415,8 @@ func TestShouldRevokeOnlyUserSessions(t *testing.T) {
 	check(t, err)
 	other, err := f.store.CredentialVersion(t.Context(), d.UserID)
 	check(t, err)
-	if owner != version+1 || other != version {
-		t.Errorf("versions = %d, %d, want %d, %d", owner, other, version+1, version)
+	if owner != mocks.Version+1 || other != mocks.Version {
+		t.Errorf("versions = %d, %d, want %d, %d", owner, other, mocks.Version+1, mocks.Version)
 	}
 }
 
@@ -475,7 +439,7 @@ func observe(ctx context.Context, holder pgx.Tx, done <-chan struct{}) error {
 		default:
 		}
 		var blocked bool
-		if err := holder.QueryRow(ctx, waiting).Scan(&blocked); err != nil {
+		if err := holder.QueryRow(ctx, mocks.Waiting).Scan(&blocked); err != nil {
 			return err
 		}
 		if blocked {
@@ -492,7 +456,7 @@ func TestShouldWaitForOwnerBeforeRevoking(t *testing.T) {
 	check(t, err)
 	defer holder.Rollback(ctx)
 	var id int64
-	check(t, holder.QueryRow(ctx, holdUser, f.id).Scan(&id))
+	check(t, holder.QueryRow(ctx, mocks.HoldUser, f.id).Scan(&id))
 	done := make(chan struct{})
 	result := make(chan error, 1)
 	go func() { defer close(done); result <- f.bulk(ctx, id) }()
@@ -544,24 +508,18 @@ func rotate(ctx context.Context, store session.Store, hash, successor string, at
 
 func (f fixture) deleteChain(t *testing.T, first, next record) {
 	t.Helper()
-	const (
-		deleteNext  = "DELETE FROM refresh_token WHERE refresh_token_id = $1;"
-		deleteBoth  = "DELETE FROM refresh_token WHERE refresh_token_id IN ($1, $2);"
-		deleteOwner = "DELETE FROM app_user WHERE user_id = $1;"
-		foreignKey  = "23503"
-	)
 	ctx := t.Context()
-	_, err := f.pool.Exec(ctx, deleteNext, next.id)
-	if !hasCode(err, foreignKey) {
-		t.Fatalf("successor delete = %v, want SQLSTATE %s", err, foreignKey)
+	_, err := f.pool.Exec(ctx, mocks.DeleteNext, next.id)
+	if !hasCode(err, mocks.ForeignKey) {
+		t.Fatalf("successor delete = %v, want SQLSTATE %s", err, mocks.ForeignKey)
 	}
-	_, err = f.pool.Exec(ctx, deleteBoth, first.id, next.id)
+	_, err = f.pool.Exec(ctx, mocks.DeleteBoth, first.id, next.id)
 	check(t, err)
 	f.rows(t)
 
 	original := f.seed(t, f.id)
 	f.successor(t, &original, at)
-	_, err = f.pool.Exec(ctx, deleteOwner, f.id)
+	_, err = f.pool.Exec(ctx, mocks.DeleteOwner, f.id)
 	check(t, err)
 	f.rows(t)
 }
@@ -576,9 +534,9 @@ func TestShouldRotateOnce(t *testing.T) {
 		rotationResult
 		hash string
 	}
-	results := make(chan attempt, contenders)
-	ready.Add(contenders)
-	for range contenders {
+	results := make(chan attempt, mocks.Contenders)
+	ready.Add(mocks.Contenders)
+	for range mocks.Contenders {
 		go func() {
 			hash := rand.Text()
 			ready.Done()

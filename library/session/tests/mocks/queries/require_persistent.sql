@@ -1,0 +1,1 @@
+ALTER TABLE refresh_token ADD CONSTRAINT must_persist CHECK (persistent) NOT VALID

@@ -1,0 +1,1 @@
+ALTER TABLE refresh_token ALTER COLUMN refresh_token_id RESTART WITH 101

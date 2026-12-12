@@ -44,17 +44,6 @@ const (
 	changed = ": credential version mismatch"
 )
 
-const (
-	readRows          = "SELECT refresh_token_id,user_id,token_hash,issued_at,expires_at,persistent,revoked_at,replaced_by FROM refresh_token ORDER BY refresh_token_id"
-	readHash          = "SELECT password_hash,credential_version FROM app_user WHERE user_id=$1"
-	bump              = "UPDATE app_user SET credential_version=credential_version+1 WHERE user_id=$1"
-	softDelete        = "UPDATE app_user SET deleted_at=NOW() WHERE user_id=$1"
-	requirePersistent = "ALTER TABLE refresh_token ADD CONSTRAINT must_persist CHECK (persistent) NOT VALID"
-	requireUnique     = "ALTER TABLE refresh_token ADD CONSTRAINT one_session UNIQUE (user_id) DEFERRABLE INITIALLY DEFERRED"
-	requireUnlinked   = "ALTER TABLE refresh_token ADD CONSTRAINT no_link CHECK (replaced_by IS NULL)"
-	requireActive     = "ALTER TABLE refresh_token ADD CONSTRAINT no_revoke CHECK (revoked_at IS NULL) NOT VALID"
-)
-
 type fixture struct {
 	pool    *pgxpool.Pool
 	config  session.Config
@@ -194,7 +183,7 @@ func (f *fixture) exec(t *testing.T, query string, args ...any) {
 
 func (f *fixture) rows(t *testing.T, count int) []row {
 	t.Helper()
-	rows, err := f.pool.Query(t.Context(), readRows)
+	rows, err := f.pool.Query(t.Context(), mocks.ReadRows)
 	check(t, err)
 	defer rows.Close()
 	var records []row
@@ -214,7 +203,7 @@ func (f *fixture) stored(t *testing.T) string {
 	t.Helper()
 	var hash string
 	var v int
-	check(t, f.pool.QueryRow(t.Context(), readHash, f.id).Scan(&hash, &v))
+	check(t, f.pool.QueryRow(t.Context(), mocks.ReadHash, f.id).Scan(&hash, &v))
 	if v != f.user.CredentialVersion {
 		t.Errorf("credential version changed to %d", v)
 	}
@@ -412,9 +401,8 @@ func TestShouldCompareAbsentPasswords(t *testing.T) {
 }
 
 func TestShouldReportCorruptHashes(t *testing.T) {
-	const corrupt = "UPDATE app_user SET password_hash=$1 WHERE user_id=$2"
 	f := verified(t)
-	f.exec(t, corrupt, rand.Text(), f.id)
+	f.exec(t, mocks.Corrupt, rand.Text(), f.id)
 	f.deny(t, f.input, password.ErrHashMalformed)
 }
 
@@ -451,8 +439,8 @@ func TestShouldUpgradeBcryptAtLogin(t *testing.T) {
 type constraint struct{ title, name, query string }
 
 var (
-	insertFailure = constraint{"should roll back on insert failure", "must_persist", requirePersistent}
-	commitFailure = constraint{"should roll back on commit failure", "one_session", requireUnique}
+	insertFailure = constraint{"should roll back on insert failure", "must_persist", mocks.RequirePersistent}
+	commitFailure = constraint{"should roll back on commit failure", "one_session", mocks.RequireUnique}
 )
 
 func violation(t *testing.T, g session.Grant, err error, name string) {
@@ -464,10 +452,9 @@ func violation(t *testing.T, g session.Grant, err error, name string) {
 }
 
 func TestShouldAbortOnUpgradeFailure(t *testing.T) {
-	const bcryptOnly = "ALTER TABLE app_user ADD CONSTRAINT bcrypt_only CHECK (password_hash LIKE '$2a$%')"
 	f := legacy(t, mocks.Bcrypt)
 	f.upgrade(t)
-	f.exec(t, bcryptOnly)
+	f.exec(t, mocks.BcryptOnly)
 	g, err := f.service.Login(t.Context(), f.input)
 	violation(t, g, err, "bcrypt_only")
 	f.rows(t, 0)
@@ -502,7 +489,7 @@ func TestShouldPreserveRefreshDeadline(t *testing.T) {
 		f.now = f.now.Add(offset)
 		old := f.login(t, persistent)
 		f.now = f.now.Add(time.Minute - offset)
-		f.exec(t, bump, f.id)
+		f.exec(t, mocks.Bump, f.id)
 		g := f.rotate(t, old)
 		f.claims(t, g, f.user.CredentialVersion+1)
 		rows := f.rows(t, 2)
@@ -524,7 +511,7 @@ func TestShouldRejectInactiveRefreshTokens(t *testing.T) {
 		{"should reject an unknown token", func(_ *testing.T, _ *fixture, _ string) string { return rand.Text() }},
 		{"should reject a deleted owner", func(t *testing.T, f *fixture, s string) string {
 			t.Helper()
-			f.exec(t, softDelete, f.id)
+			f.exec(t, mocks.SoftDelete, f.id)
 			return s
 		}},
 		{"should reject a token after logout", func(t *testing.T, f *fixture, s string) string {
@@ -558,7 +545,7 @@ func TestShouldRejectEmptyRefreshWithoutStorage(t *testing.T) {
 }
 
 func TestShouldRollbackFailedRotation(t *testing.T) {
-	for _, c := range []constraint{insertFailure, {"should roll back on link failure", "no_link", requireUnlinked}, commitFailure} {
+	for _, c := range []constraint{insertFailure, {"should roll back on link failure", "no_link", mocks.RequireUnlinked}, commitFailure} {
 		t.Run(c.title, func(t *testing.T) {
 			f := verified(t)
 			old := f.login(t, ordinary)
@@ -607,12 +594,11 @@ func TestShouldContainRefreshReplay(t *testing.T) {
 		first := f.login(t, ordinary)
 		f.rotate(t, first)
 		f.login(t, remember)
-		f.exec(t, softDelete, f.id)
+		f.exec(t, mocks.SoftDelete, f.id)
 		f.logs.Reset()
 		f.invalid(t, first.RefreshToken)
-		const state = "SELECT credential_version, (SELECT count(*) FROM refresh_token WHERE user_id=$1 AND revoked_at IS NULL) FROM app_user WHERE user_id=$1"
 		var version, active int
-		check(t, f.pool.QueryRow(t.Context(), state, f.id).Scan(&version, &active))
+		check(t, f.pool.QueryRow(t.Context(), mocks.State, f.id).Scan(&version, &active))
 		if active != 0 || version != f.user.CredentialVersion+1 {
 			t.Errorf("active = %d, version = %d, want 0, %d", active, version, f.user.CredentialVersion+1)
 		}
@@ -641,7 +627,7 @@ func TestShouldExposeFailedReplayRevocation(t *testing.T) {
 	old := f.login(t, ordinary)
 	f.login(t, remember)
 	f.rotate(t, old)
-	f.exec(t, requireActive)
+	f.exec(t, mocks.RequireActive)
 	f.logs.Reset()
 	g, err := f.service.Refresh(t.Context(), old.RefreshToken)
 	refused(t, g, err, session.ErrInvalidRefreshToken)
@@ -724,7 +710,7 @@ func TestShouldLogSessionEvents(t *testing.T) {
 	secrets = append(secrets, fresh.RefreshToken, digest(f.config.TokenHashKey, fresh.RefreshToken))
 	f.invalid(t, fresh.RefreshToken)
 	f.event(t, warn, refreshWarning, "token expired", f.id, secrets...)
-	f.exec(t, softDelete, f.id)
+	f.exec(t, mocks.SoftDelete, f.id)
 	f.invalid(t, fresh.RefreshToken)
 	f.event(t, warn, refreshWarning, "owner not found", 0, secrets...)
 	f.invalid(t, "")
@@ -784,7 +770,7 @@ func TestShouldRevokeOwnerSessions(t *testing.T) {
 
 func TestShouldCheckLiveCredentials(t *testing.T) {
 	for _, tc := range []struct{ name, query, suffix string }{
-		{"should reject a stale credential version", bump, changed}, {"should reject a soft-deleted user", softDelete, ": user not found"}, {"should reject a malformed access token", "", ""},
+		{"should reject a stale credential version", mocks.Bump, changed}, {"should reject a soft-deleted user", mocks.SoftDelete, ": user not found"}, {"should reject a malformed access token", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := verified(t)
@@ -812,10 +798,9 @@ func TestShouldCheckLiveCredentials(t *testing.T) {
 
 func TestShouldPreserveStoreFailures(t *testing.T) {
 	t.Run("should return the user lookup error", func(t *testing.T) {
-		const rename = "ALTER TABLE app_user RENAME COLUMN password_hash TO previous_hash"
 		const undefinedColumn = "42703"
 		f := verified(t)
-		f.exec(t, rename)
+		f.exec(t, mocks.Rename)
 		g, err := f.service.Login(t.Context(), f.input)
 		dbErr, ok := errors.AsType[*pgconn.PgError](err)
 		if !ok || dbErr.Code != undefinedColumn || g != (session.Grant{}) {
@@ -863,11 +848,10 @@ func (f *fixture) observe(t *testing.T, hook func()) {
 
 func (f *fixture) probeLogin(t *testing.T, persistent bool, starts int) session.Grant {
 	t.Helper()
-	const probe = "SELECT 1 FROM app_user WHERE user_id = $1 FOR UPDATE NOWAIT"
 	var calls int
 	f.observe(t, func() {
 		calls++
-		f.exec(t, probe, f.id)
+		f.exec(t, mocks.Probe, f.id)
 	})
 	g := f.login(t, persistent)
 	if calls != starts {
@@ -878,22 +862,20 @@ func (f *fixture) probeLogin(t *testing.T, persistent bool, starts int) session.
 
 func TestShouldRejectChangedCredentials(t *testing.T) {
 	const changed = "credentials changed"
-	const replace = "UPDATE app_user SET password_hash=$2 WHERE user_id=$1"
-	const unverify = "UPDATE app_user SET email_verified_at=NULL WHERE user_id=$1"
 	const timeout = 2 * time.Second
 	for _, tc := range []struct {
 		name, query, reason string
 		want                error
 	}{
-		{"should reject a changed password", replace, changed, session.ErrInvalidCredentials},
-		{"should reject a deleted user", softDelete, changed, session.ErrInvalidCredentials},
-		{"should require email verification again", unverify, "email not verified", session.ErrEmailNotVerified},
+		{"should reject a changed password", mocks.Replace, changed, session.ErrInvalidCredentials},
+		{"should reject a deleted user", mocks.SoftDelete, changed, session.ErrInvalidCredentials},
+		{"should require email verification again", mocks.Unverify, "email not verified", session.ErrEmailNotVerified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := legacy(t, mocks.Bcrypt)
 			want := f.user.PasswordHash
 			args := []any{f.id}
-			if tc.query == replace {
+			if tc.query == mocks.Replace {
 				want = rand.Text()
 				args = append(args, want)
 			}

@@ -18,7 +18,8 @@ const (
 	helperSuffix  = "-test"
 	folderPattern = "^[a-z]+(-[a-z]+)*$"
 	modulePrefix  = "library/"
-	storeQueries  = modulePrefix + "postgres-store/queries"
+	queriesDir    = "queries"
+	mockPath      = testsDir + "/" + mocksDir
 
 	goPlacement   = "should keep Go files in the module packages"
 	testPlacement = "should keep tests in tests folders"
@@ -80,6 +81,9 @@ type layoutCase struct {
 
 func layoutCases() []layoutCase {
 	const (
+		mockGo      = "library/session/tests/mocks/queries/x.go"
+		helperGo    = "library/postgres-store/postgres-store-test/queries/x.go"
+		storeGo     = "library/postgres-store/queries/x.go"
 		rootGo      = "x.go"
 		moduleGo    = "library/x.go"
 		dockerGo    = "docker/x.go"
@@ -98,8 +102,8 @@ func layoutCases() []layoutCase {
 		{name: "should accept the approved tree", tree: approvedTree()},
 		{
 			name: "should reject misplaced Go files",
-			tree: fstest.MapFS{rootGo: {}, moduleGo: {}, dockerGo: {}},
-			want: map[string][]string{goPlacement: {dockerGo, moduleGo, rootGo}},
+			tree: fstest.MapFS{rootGo: {}, moduleGo: {}, dockerGo: {}, mockGo: {}, helperGo: {}, storeGo: {}},
+			want: map[string][]string{goPlacement: {dockerGo, helperGo, storeGo, mockGo, moduleGo, rootGo}},
 		},
 		{
 			name: "should reject misplaced tests",
@@ -135,29 +139,34 @@ func layoutCases() []layoutCase {
 
 func approvedTree() fstest.MapFS {
 	return fstest.MapFS{
-		"README.md":                                                   {},
-		"docker/compose.yaml":                                         {},
-		"library/go.mod":                                              {},
-		"library/go.sum":                                              {},
-		"library/.golangci.yml":                                       {},
-		"library/tests/repo_layout_test.go":                           {},
-		"library/tests/mocks":                                         {Mode: fs.ModeDir},
-		"library/password/password_hasher.go":                         {},
-		"library/password/tests/password_hasher_test.go":              {},
-		"library/access-token/access_token_issuer.go":                 {},
-		"library/access-token/tests/access_token_issuer_test.go":      {},
-		"library/session/session_service.go":                          {},
-		"library/session/session_store.go":                            {},
-		"library/session/session_errors.go":                           {},
-		"library/session/opaque_token.go":                             {},
-		"library/session/tests/session_service_test.go":               {},
-		"library/session/tests/opaque_token_test.go":                  {},
-		"library/session/tests/mocks/user_mocks.go":                   {},
-		"library/postgres-store/postgres_session_store.go":            {},
-		"library/postgres-store/schema.sql":                           {},
-		"library/postgres-store/queries/read_user.sql":                {},
-		"library/postgres-store/tests/postgres_session_store_test.go": {},
-		"library/postgres-store/postgres-store-test/test_database.go": {},
+		"README.md":                                                        {},
+		"docker/compose.yaml":                                              {},
+		"library/go.mod":                                                   {},
+		"library/go.sum":                                                   {},
+		"library/.golangci.yml":                                            {},
+		"library/tests/repo_layout_test.go":                                {},
+		"library/tests/mocks":                                              {Mode: fs.ModeDir},
+		"library/password/password_hasher.go":                              {},
+		"library/password/tests/password_hasher_test.go":                   {},
+		"library/access-token/access_token_issuer.go":                      {},
+		"library/access-token/tests/access_token_issuer_test.go":           {},
+		"library/session/session_service.go":                               {},
+		"library/session/session_store.go":                                 {},
+		"library/session/session_errors.go":                                {},
+		"library/session/opaque_token.go":                                  {},
+		"library/session/tests/session_service_test.go":                    {},
+		"library/session/tests/opaque_token_test.go":                       {},
+		"library/session/tests/mocks/user_mocks.go":                        {},
+		"library/session/tests/mocks/query_mocks.go":                       {},
+		"library/session/tests/mocks/queries/read_rows.sql":                {},
+		"library/postgres-store/tests/mocks/query_mocks.go":                {},
+		"library/postgres-store/tests/mocks/queries/read_user.sql":         {},
+		"library/postgres-store/postgres-store-test/queries/seed_user.sql": {},
+		"library/postgres-store/postgres_session_store.go":                 {},
+		"library/postgres-store/schema.sql":                                {},
+		"library/postgres-store/queries/read_user.sql":                     {},
+		"library/postgres-store/tests/postgres_session_store_test.go":      {},
+		"library/postgres-store/postgres-store-test/test_database.go":      {},
 	}
 }
 
@@ -202,7 +211,7 @@ func checkFolder(findings map[string][]string, relPath, name string) {
 func checkFile(findings map[string][]string, relPath, parent, name string) {
 	relative, inside := strings.CutPrefix(parent, modulePrefix)
 	unit, child, _ := strings.Cut(relative, "/")
-	inPackage := inside && parent != storeQueries && !strings.HasSuffix(unit, helperSuffix)
+	inPackage := inside && !queryFolder(unit, child) && !strings.HasSuffix(unit, helperSuffix)
 	if strings.HasSuffix(name, ".go") && !inPackage {
 		findings[goPlacement] = append(findings[goPlacement], relPath)
 	}
@@ -220,7 +229,7 @@ func inTestsFolder(parent, unit, child string, inPackage bool) bool {
 
 func allowedChild(relPath string) bool {
 	relative, inside := strings.CutPrefix(relPath, modulePrefix)
-	if !inside || relPath == storeQueries {
+	if !inside {
 		return true
 	}
 	unit, child, nested := strings.Cut(relative, "/")
@@ -230,5 +239,9 @@ func allowedChild(relPath string) bool {
 	if unit == testsDir {
 		return child == mocksDir
 	}
-	return child == testsDir || child == testsDir+"/"+mocksDir || child == unit+helperSuffix
+	return child == testsDir || child == mockPath || child == unit+helperSuffix || queryFolder(unit, child)
+}
+
+func queryFolder(unit, child string) bool {
+	return unit == "postgres-store" && child == queriesDir || child == mockPath+"/"+queriesDir || child == unit+helperSuffix+"/"+queriesDir
 }

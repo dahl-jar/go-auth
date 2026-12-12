@@ -1,0 +1,1 @@
+UPDATE app_user SET deleted_at=NOW() WHERE user_id=$1

@@ -1,0 +1,1 @@
+ALTER TABLE refresh_token ADD CONSTRAINT no_link CHECK (replaced_by IS NULL)
