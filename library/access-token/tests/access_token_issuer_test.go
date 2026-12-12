@@ -325,7 +325,6 @@ func invalidClaims() []claimCase {
 		malformed     = "malformed"
 		other         = "other"
 		paddingBytes  = 4096
-		padding       = "padding"
 		notBefore     = "nbf"
 	)
 
@@ -339,7 +338,7 @@ func invalidClaims() []claimCase {
 		{"should reject wrong issuer", wrongIssuer, func(c map[string]any) { c[issuerField] = other }},
 		{"should reject wrong audience", wrongAudience, func(c map[string]any) { c[audienceField] = other }},
 		{"should reject fractional version", malformed, func(c map[string]any) { c[version] = 7.5 }},
-		{"should reject oversized signed tokens", malformed, func(c map[string]any) { c[padding] = strings.Repeat(".", paddingBytes) }},
+		{"should reject oversized signed tokens", malformed, func(c map[string]any) { c["padding"] = strings.Repeat(".", paddingBytes) }},
 		{"should reject malformed text", malformed, nil},
 	}
 }

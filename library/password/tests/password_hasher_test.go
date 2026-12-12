@@ -267,15 +267,14 @@ func TestShouldRefuseMalformedHashes(t *testing.T) {
 	input := phrase()
 	stored := hash(t, h, input)
 	encoded := bcryptHash(t, input)
-	const invalid = "!"
 	t.Run("should reject an extra bcrypt byte", func(t *testing.T) {
 		rejectBcrypt(t, input, encoded+suffix)
 	})
 	t.Run("should reject an invalid bcrypt salt", func(t *testing.T) {
-		rejectBcrypt(t, input, springHeader+invalid+encoded[len(springHeader)+1:])
+		rejectBcrypt(t, input, springHeader+"!"+encoded[len(springHeader)+1:])
 	})
 	t.Run("should reject an invalid bcrypt checksum", func(t *testing.T) {
-		rejectBcrypt(t, input, encoded[:len(encoded)-1]+invalid)
+		rejectBcrypt(t, input, encoded[:len(encoded)-1]+"!")
 	})
 	const saltIndex, keyIndex = 4, 5
 	fields := strings.Split(stored, "$")

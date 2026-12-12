@@ -33,7 +33,6 @@ const (
 	iterations        = 1
 	lanes             = 1
 	workers           = 2
-	space             = " "
 	info              = "INFO"
 	warn              = "WARN"
 	readRows          = "SELECT refresh_token_id,user_id,token_hash,issued_at,expires_at,persistent,revoked_at,replaced_by FROM refresh_token ORDER BY refresh_token_id"
@@ -138,7 +137,7 @@ func (f *fixture) seed(t *testing.T, makeUser mock, h *password.Hasher, plain st
 func verified(t *testing.T) *fixture {
 	t.Helper()
 	f := setup(t)
-	f.seed(t, mocks.Verified, f.config.Passwords, space+rand.Text()+space)
+	f.seed(t, mocks.Verified, f.config.Passwords, " "+rand.Text()+" ")
 	return f
 }
 
@@ -347,7 +346,7 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 			if tc.persistent {
 				f.input.Identifier = f.user.Email
 			}
-			f.input.Identifier = space + strings.ToUpper(f.input.Identifier) + space
+			f.input.Identifier = " " + strings.ToUpper(f.input.Identifier) + " "
 			g := f.probeLogin(t, tc.persistent, 1)
 			f.claims(t, g, f.user.CredentialVersion)
 			r := f.rows(t, 1)[0]

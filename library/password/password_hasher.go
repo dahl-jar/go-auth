@@ -26,23 +26,29 @@ const (
 	readThreads      = 8
 	saltBytes        = 16
 	keyBytes         = 32
-	bcryptCost       = 10
-	bcryptReadCost   = 14
-	bcryptBytes      = 60
-	bcryptBodyBytes  = 53
-	bcryptAlphabet   = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-	originalBytes    = 59
-	bcryptLimit      = 72
-	argonPrefix      = "$argon2id$"
-	phcFormat        = "$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s"
-	phcFields        = 6
-	phcLimit         = 113
-	algorithm        = "argon2id"
-	version          = "v=19"
-	bcryptA          = "$2a$"
-	bcryptB          = "$2b$"
-	bcryptY          = "$2y$"
-	bcryptOriginal   = "$2$"
+)
+
+const (
+	bcryptCost      = 10
+	bcryptReadCost  = 14
+	bcryptBytes     = 60
+	bcryptBodyBytes = 53
+	bcryptAlphabet  = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	originalBytes   = 59
+	bcryptLimit     = 72
+	bcryptA         = "$2a$"
+	bcryptB         = "$2b$"
+	bcryptY         = "$2y$"
+	bcryptOriginal  = "$2$"
+)
+
+const (
+	argonPrefix = "$argon2id$"
+	phcFormat   = "$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s"
+	phcFields   = 6
+	phcLimit    = 113
+	algorithm   = "argon2id"
+	version     = "v=19"
 )
 
 var (

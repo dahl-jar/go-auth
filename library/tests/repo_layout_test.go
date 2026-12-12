@@ -16,10 +16,8 @@ const (
 	testsDir      = "tests"
 	mocksDir      = "mocks"
 	helperSuffix  = "-test"
-	dotPrefix     = "."
 	folderPattern = "^[a-z]+(-[a-z]+)*$"
-	slash         = "/"
-	modulePrefix  = "library" + slash
+	modulePrefix  = "library/"
 	storeQueries  = modulePrefix + "postgres-store/queries"
 
 	goPlacement   = "should keep Go files in the module packages"
@@ -169,11 +167,11 @@ var folderName = regexp.MustCompile(folderPattern)
 
 func walkLayout(tree fs.FS) (map[string][]string, error) {
 	findings := make(map[string][]string)
-	err := fs.WalkDir(tree, dotPrefix, func(relPath string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(tree, ".", func(relPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if relPath == dotPrefix {
+		if relPath == "." {
 			return nil
 		}
 		parent := path.Dir(relPath)
@@ -182,7 +180,7 @@ func walkLayout(tree fs.FS) (map[string][]string, error) {
 			checkFile(findings, relPath, parent, name)
 			return nil
 		}
-		if parent == dotPrefix && strings.HasPrefix(name, dotPrefix) {
+		if parent == "." && strings.HasPrefix(name, ".") {
 			return fs.SkipDir
 		}
 		checkFolder(findings, relPath, name)
@@ -205,7 +203,7 @@ func checkFolder(findings map[string][]string, relPath, name string) {
 
 func checkFile(findings map[string][]string, relPath, parent, name string) {
 	relative, inside := strings.CutPrefix(parent, modulePrefix)
-	unit, child, _ := strings.Cut(relative, slash)
+	unit, child, _ := strings.Cut(relative, "/")
 	inPackage := inside && parent != storeQueries && !strings.HasSuffix(unit, helperSuffix)
 	if strings.HasSuffix(name, ".go") && !inPackage {
 		findings[goPlacement] = append(findings[goPlacement], relPath)
@@ -227,12 +225,12 @@ func allowedChild(relPath string) bool {
 	if !inside || relPath == storeQueries {
 		return true
 	}
-	unit, child, nested := strings.Cut(relative, slash)
+	unit, child, nested := strings.Cut(relative, "/")
 	if !nested {
 		return !strings.HasSuffix(unit, helperSuffix)
 	}
 	if unit == testsDir {
 		return child == mocksDir
 	}
-	return child == testsDir || child == testsDir+slash+mocksDir || child == unit+helperSuffix
+	return child == testsDir || child == testsDir+"/"+mocksDir || child == unit+helperSuffix
 }

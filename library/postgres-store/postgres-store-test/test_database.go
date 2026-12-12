@@ -58,13 +58,12 @@ func required(tb testing.TB, key string) string {
 }
 
 func validOptions(raw string) bool {
-	const sslMode = "sslmode"
 	options, err := url.ParseQuery(raw)
 	if err != nil {
 		return false
 	}
 	for key := range options {
-		if key != sslMode {
+		if key != "sslmode" {
 			return false
 		}
 	}
