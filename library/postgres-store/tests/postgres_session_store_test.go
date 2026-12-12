@@ -253,9 +253,15 @@ func TestShouldExcludeDeletedUsers(t *testing.T) {
 		}
 		check(t, f.store.InTransaction(ctx, func(tx session.Tx) error {
 			_, lookup := tx.LockUserByIdentifier(ctx, u.Username, u.Email)
-			_, _, owner := tx.LockUserByRefreshTokenHash(ctx, hash)
+			owner, _, removed, err := tx.LockUserByRefreshTokenHash(ctx, hash)
+			if deleted && (err != nil || owner != id || !removed) {
+				t.Errorf("deleted owner = %d, deleted = %t, error = %v", owner, removed, err)
+			}
+			if !deleted && !errors.Is(err, session.ErrUserNotFound) {
+				t.Errorf("missing owner: %v", err)
+			}
 			update := tx.ReplacePasswordHash(ctx, id, rand.Text())
-			for _, err := range []error{lookup, owner, update} {
+			for _, err := range []error{lookup, update} {
 				if !errors.Is(err, session.ErrUserNotFound) {
 					t.Errorf("unavailable user: %v", err)
 				}
@@ -270,11 +276,11 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 	ctx := f.bounded(t)
 	r := f.seed(t, f.id)
 	check(t, f.store.InTransaction(ctx, func(tx session.Tx) error {
-		id, v, err := tx.LockUserByRefreshTokenHash(ctx, r.TokenHash)
+		id, v, deleted, err := tx.LockUserByRefreshTokenHash(ctx, r.TokenHash)
 		if err != nil {
 			return err
 		}
-		if id != f.id || v != version || !hasCode(probe(ctx, f.pool, probeUser, id), lockUnavailable) {
+		if deleted || id != f.id || v != version || !hasCode(probe(ctx, f.pool, probeUser, id), lockUnavailable) {
 			t.Error("owner lock or version missing")
 		}
 		if err := probe(ctx, f.pool, probeToken, r.id); err != nil {
@@ -424,7 +430,10 @@ func TestShouldRevokeOnce(t *testing.T) {
 }
 
 func (f fixture) bulk(ctx context.Context, id int64) error {
-	return f.store.InTransaction(ctx, func(tx session.Tx) error { return tx.RevokeUserRefreshTokens(ctx, id, later) })
+	return f.store.InTransaction(ctx, func(tx session.Tx) error {
+		_, err := tx.RevokeUserRefreshTokens(ctx, id, later)
+		return err
+	})
 }
 
 func (f fixture) group(t *testing.T) (record, record, record, record) {
@@ -508,7 +517,7 @@ type rotationResult struct {
 func rotate(ctx context.Context, store session.Store, hash, successor string, at time.Time) rotationResult {
 	var result rotationResult
 	err := store.InTransaction(ctx, func(tx session.Tx) error {
-		owner, _, err := tx.LockUserByRefreshTokenHash(ctx, hash)
+		owner, _, _, err := tx.LockUserByRefreshTokenHash(ctx, hash)
 		if err != nil {
 			return err
 		}

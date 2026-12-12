@@ -17,15 +17,17 @@ const (
 	subjectBase        = 10
 	subjectBits        = 64
 	empty              = ""
-	zeroLifetime       = 0
+	minimumLifetime    = time.Second
 	shortSecret        = "access token secret must contain at least 32 bytes"
 	missingIssuer      = "access token issuer is required"
 	missingAudience    = "access token audience is required"
-	invalidLifetime    = "access token lifetime must be positive"
+	invalidLifetime    = "access token lifetime must be at least one second"
 	invalidToken       = "invalid access token"
+	tokenTooLarge      = "access token exceeds size limit"
 	reasonFormat       = "%w: %s"
 	algorithm          = "alg"
 	expired            = "expired"
+	notYetValid        = "not yet valid"
 	badSignature       = "bad signature"
 	wrongAlgorithm     = "wrong algorithm"
 	wrongIssuer        = "wrong issuer"
@@ -69,7 +71,7 @@ func NewIssuer(config Config) (*Issuer, error) {
 		return nil, errors.New(missingIssuer)
 	case config.Audience == empty:
 		return nil, errors.New(missingAudience)
-	case config.Lifetime <= zeroLifetime:
+	case config.Lifetime < minimumLifetime:
 		return nil, errors.New(invalidLifetime)
 	}
 
@@ -98,7 +100,14 @@ func (i *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
 		ExpiresAt:         jwt.NewNumericDate(now.Add(i.config.Lifetime)),
 		CredentialVersion: &credentialVersion,
 	}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.config.Secret)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.config.Secret)
+	if err != nil {
+		return empty, err
+	}
+	if len(token) > maxTokenBytes {
+		return empty, errors.New(tokenTooLarge)
+	}
+	return token, nil
 }
 
 func (i *Issuer) Parse(token string) (Claims, error) {
@@ -135,6 +144,8 @@ func reason(err error, token *jwt.Token, claims *accessClaims) string {
 	switch {
 	case errors.Is(err, jwt.ErrTokenExpired):
 		return expired
+	case errors.Is(err, jwt.ErrTokenNotValidYet):
+		return notYetValid
 	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
 		if token != nil && token.Header[algorithm] != jwt.SigningMethodHS256.Alg() {
 			return wrongAlgorithm

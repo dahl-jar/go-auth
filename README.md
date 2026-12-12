@@ -13,23 +13,34 @@ It records `refused login` and `refused refresh` at Warn with a reason.
 
 ## Sessions
 
+Set `SessionLifetime` and `RememberedLifetime` to at least one second, or use zero for the defaults.
+The defaults are 24 hours for ordinary sessions and 30 days for remembered sessions.
+`Login` returns the deadline that Postgres stores to the microsecond.
+`Refresh` rotates the token and keeps that deadline.
+
 `Logout` revokes the newest refresh token in the session, even when given an earlier token.
 Other sessions stay active. Existing access tokens stay valid until expiry or a credential change.
 
 `RevokeAll` revokes all refresh tokens for the user and increments the credential version.
-This includes soft-deleted users. A missing user ID has no effect.
-Reusing a rotated refresh token also revokes all sessions for the user.
+If the user ID is missing, `RevokeAll` returns nil without a log entry.
+Reusing a rotated token has the same effect as `RevokeAll`.
+Both revoke sessions for soft-deleted users. `Refresh` refuses all tokens for these users.
 
 ## Access tokens
 
-`Parse` rejects access tokens longer than 4096 bytes as malformed.
+Access tokens require a lifetime of at least one second.
+If a signed token exceeds 4096 bytes, `Issue` returns an error and `Parse` rejects it as malformed.
 `CheckAccessToken` checks the token and compares its credential version with the user's stored version.
 It rejects tokens for missing or soft-deleted users and tokens issued before a full revocation.
 
 ## Schema
 
-The refresh token table differs from BetterReads V11 in one foreign key.
-`replaced_by` uses `ON DELETE NO ACTION` to preserve the link that identifies replay.
+The refresh token table differs from BetterReads V11 in three ways:
+
+- It includes the `persistent` column from BetterReads V45.
+- A partial index covers non-null values of `replaced_by`.
+- `replaced_by` uses `ON DELETE NO ACTION` to preserve the link that identifies replay.
+
 Delete a rotated token before its successor or delete both in one statement.
 Deleting the user deletes the entire chain.
 

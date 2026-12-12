@@ -29,6 +29,8 @@ const (
 	bcryptCost       = 10
 	bcryptReadCost   = 14
 	bcryptBytes      = 60
+	bcryptBodyBytes  = 53
+	bcryptAlphabet   = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	originalBytes    = 59
 	bcryptLimit      = 72
 	argonPrefix      = "$argon2id$"
@@ -209,12 +211,24 @@ func bcryptInput(password string) ([]byte, error) {
 	return []byte(password), nil
 }
 
-func (h *Hasher) verifyBcrypt(password, hash string) (Match, error) {
+func validBcryptEncoding(hash string) bool {
 	size := bcryptBytes
 	if strings.HasPrefix(hash, bcryptOriginal) {
 		size = originalBytes
 	}
 	if len(hash) != size {
+		return false
+	}
+	for _, char := range hash[size-bcryptBodyBytes:] {
+		if !strings.ContainsRune(bcryptAlphabet, char) {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hasher) verifyBcrypt(password, hash string) (Match, error) {
+	if !validBcryptEncoding(hash) {
 		return Match{}, ErrHashMalformed
 	}
 	cost, err := bcrypt.Cost([]byte(hash))
@@ -264,7 +278,7 @@ func (h *Hasher) verifyArgon(password, hash string) (Match, error) {
 	}
 	derived := params.derive(password, salt)
 	matches := subtle.ConstantTimeCompare(derived, key) == equal
-	return Match{Matches: matches, NeedsRehash: matches && params != h.config.params()}, nil
+	return Match{Matches: matches, NeedsRehash: matches && !h.config.WriteBcrypt && params != h.config.params()}, nil
 }
 
 func (p argonParams) exceeds(ceiling argonParams) bool {

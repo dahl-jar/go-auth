@@ -40,13 +40,7 @@ WHERE deleted_at IS NULL
 ORDER BY (lower(username) = lower($1)) DESC
 LIMIT 1`
 	lockUser  = readUser + ` FOR UPDATE;`
-	lockOwner = `SELECT u.user_id, u.credential_version
-FROM app_user AS u
-INNER JOIN refresh_token AS rt ON rt.user_id = u.user_id
-WHERE rt.token_hash = $1
-  AND u.deleted_at IS NULL
-FOR UPDATE OF u;`
-	lockRevocationOwner = `SELECT u.user_id
+	lockOwner = `SELECT u.user_id, u.credential_version, u.deleted_at IS NOT NULL AS deleted
 FROM app_user AS u
 INNER JOIN refresh_token AS rt ON rt.user_id = u.user_id
 WHERE rt.token_hash = $1
@@ -137,12 +131,12 @@ func scanUser(row pgx.Row) (session.StoredUser, error) {
 	return u, nil
 }
 
-func (s sessionTx) LockUserByRefreshTokenHash(ctx context.Context, tokenHash string) (userID int64, credentialVersion int, err error) {
-	err = s.tx.QueryRow(ctx, lockOwner, tokenHash).Scan(&userID, &credentialVersion)
+func (s sessionTx) LockUserByRefreshTokenHash(ctx context.Context, tokenHash string) (userID int64, credentialVersion int, deleted bool, err error) {
+	err = s.tx.QueryRow(ctx, lockOwner, tokenHash).Scan(&userID, &credentialVersion, &deleted)
 	if err != nil {
-		return 0, 0, lookupError(err, session.ErrUserNotFound)
+		return 0, 0, false, lookupError(err, session.ErrUserNotFound)
 	}
-	return userID, credentialVersion, nil
+	return userID, credentialVersion, deleted, nil
 }
 
 func (s sessionTx) LockRefreshToken(ctx context.Context, tokenHash string) (session.StoredRefreshToken, error) {
@@ -175,9 +169,8 @@ func (s sessionTx) MarkRefreshTokenRotated(ctx context.Context, id, replacedBy i
 }
 
 func (s sessionTx) RevokeRefreshToken(ctx context.Context, tokenHash string, at time.Time) (bool, error) {
-	var id int64
-	err := s.tx.QueryRow(ctx, lockRevocationOwner, tokenHash).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	_, _, _, err := s.LockUserByRefreshTokenHash(ctx, tokenHash)
+	if errors.Is(err, session.ErrUserNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -190,20 +183,20 @@ func (s sessionTx) RevokeRefreshToken(ctx context.Context, tokenHash string, at 
 	return tag.RowsAffected() > 0, nil
 }
 
-func (s sessionTx) RevokeUserRefreshTokens(ctx context.Context, userID int64, at time.Time) error {
+func (s sessionTx) RevokeUserRefreshTokens(ctx context.Context, userID int64, at time.Time) (bool, error) {
 	var id int64
 	err := s.tx.QueryRow(ctx, lockUserByID, userID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := s.tx.Exec(ctx, raiseVersion, userID); err != nil {
-		return err
+		return false, err
 	}
 	_, err = s.tx.Exec(ctx, revokeUserTokens, userID, at)
-	return err
+	return err == nil, err
 }
 
 func (s sessionTx) ReplacePasswordHash(ctx context.Context, userID int64, hash string) error {

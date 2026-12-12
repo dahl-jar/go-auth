@@ -17,6 +17,7 @@ import (
 const (
 	defaultSessionLifetime    = 24 * time.Hour
 	defaultRememberedLifetime = 30 * defaultSessionLifetime
+	minLifetime               = time.Second
 	minTokenHashKeyBytes      = 32
 	nulByte                   = '\x00'
 	empty                     = ""
@@ -79,23 +80,27 @@ func (c Config) validate() error {
 		return errors.New("session: token hash key requires 32 bytes or more")
 	case c.RememberedLifetime < 0:
 		return errors.New("session: negative remembered lifetime")
+	case c.RememberedLifetime < minLifetime:
+		return errors.New("session: remembered lifetime requires at least one second")
 	case c.SessionLifetime < 0:
 		return errors.New("session: negative session lifetime")
+	case c.SessionLifetime < minLifetime:
+		return errors.New("session: session lifetime requires at least one second")
 	}
 	return nil
 }
 
 func NewService(config Config) (*Service, error) {
-	if err := config.validate(); err != nil {
-		return nil, err
-	}
-	config.TokenHashKey = bytes.Clone(config.TokenHashKey)
 	if config.SessionLifetime == 0 {
 		config.SessionLifetime = defaultSessionLifetime
 	}
 	if config.RememberedLifetime == 0 {
 		config.RememberedLifetime = defaultRememberedLifetime
 	}
+	if err := config.validate(); err != nil {
+		return nil, err
+	}
+	config.TokenHashKey = bytes.Clone(config.TokenHashKey)
 	if config.Now == nil {
 		config.Now = time.Now
 	}
@@ -122,7 +127,8 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
 		if input.Remember {
 			lifetime = s.config.RememberedLifetime
 		}
-		row := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: now.Add(lifetime), Persistent: input.Remember}
+		expires := now.Add(lifetime).Truncate(time.Microsecond)
+		row := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember}
 		result, _, err = s.grant(ctx, tx, row, user.CredentialVersion)
 		return err
 	})
@@ -238,8 +244,18 @@ func (t StoredRefreshToken) wasRotated() bool {
 	return t.RevokedAt != nil && t.ReplacedBy != nil
 }
 
+func (t StoredRefreshToken) inactiveReason(now time.Time) string {
+	if t.RevokedAt != nil {
+		return revoked
+	}
+	if !now.Before(t.ExpiresAt) {
+		return expired
+	}
+	return empty
+}
+
 func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int64, error) {
-	id, version, err := tx.LockUserByRefreshTokenHash(ctx, digest)
+	id, version, deleted, err := tx.LockUserByRefreshTokenHash(ctx, digest)
 	if errors.Is(err, ErrUserNotFound) {
 		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
 		return Grant{}, nil, ErrInvalidRefreshToken
@@ -257,14 +273,15 @@ func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int
 	}
 	now := s.config.Now()
 	if token.wasRotated() {
-		return Grant{}, &id, tx.RevokeUserRefreshTokens(ctx, id, now)
+		_, err := tx.RevokeUserRefreshTokens(ctx, id, now)
+		return Grant{}, &id, err
 	}
-	if token.RevokedAt != nil {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, revoked)
+	if deleted {
+		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
-	if !now.Before(token.ExpiresAt) {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, expired)
+	if reason := token.inactiveReason(now); reason != empty {
+		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, reason)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
 	row := NewRefreshToken{UserID: id, IssuedAt: now, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
@@ -314,8 +331,13 @@ func (s *Service) CheckAccessToken(ctx context.Context, token string) (int64, er
 }
 
 func (s *Service) RevokeAll(ctx context.Context, userID int64) error {
-	err := s.config.Store.InTransaction(ctx, func(tx Tx) error { return tx.RevokeUserRefreshTokens(ctx, userID, s.config.Now()) })
-	if err == nil {
+	var found bool
+	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
+		var err error
+		found, err = tx.RevokeUserRefreshTokens(ctx, userID, s.config.Now())
+		return err
+	})
+	if err == nil && found {
 		s.config.Logger.InfoContext(ctx, revokedAll, userKey, userID)
 	}
 	return err

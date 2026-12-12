@@ -290,6 +290,7 @@ func (r row) matches(g session.Grant, issued, expires time.Time, persistent bool
 func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 	f := setup(t)
 	const short = "session: token hash key requires 32 bytes or more"
+	const tooBrief = time.Second - time.Nanosecond
 	for _, tc := range []struct {
 		name   string
 		change func(*session.Config)
@@ -301,6 +302,8 @@ func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 		{"should reject short key", func(c *session.Config) { c.TokenHashKey = c.TokenHashKey[:keySize-1] }, short},
 		{"should reject negative remembered lifetime", func(c *session.Config) { c.RememberedLifetime = -time.Second }, "session: negative remembered lifetime"},
 		{"should reject negative lifetime", func(c *session.Config) { c.SessionLifetime = -time.Second }, "session: negative session lifetime"},
+		{"should reject short session lifetime", func(c *session.Config) { c.SessionLifetime = tooBrief }, "session: session lifetime requires at least one second"},
+		{"should reject short remembered lifetime", func(c *session.Config) { c.RememberedLifetime = tooBrief }, "session: remembered lifetime requires at least one second"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := f.config
@@ -493,13 +496,18 @@ func TestShouldDiscardUncommittedSessions(t *testing.T) {
 func TestShouldPreserveRefreshDeadline(t *testing.T) {
 	for _, persistent := range []bool{ordinary, remember} {
 		f := verified(t)
+		const offset = time.Microsecond - time.Nanosecond
+		f.now = f.now.Add(offset)
 		old := f.login(t, persistent)
-		f.now = f.now.Add(time.Minute)
+		f.now = f.now.Add(time.Minute - offset)
 		f.exec(t, bump, f.id)
 		g := f.rotate(t, old)
 		f.claims(t, g, f.user.CredentialVersion+1)
 		rows := f.rows(t, 2)
 		a, b := rows[0], rows[1]
+		if !old.RefreshExpiresAt.Equal(a.expires) || !g.RefreshExpiresAt.Equal(b.expires) {
+			t.Errorf("deadline differences: login %v, refresh %v", old.RefreshExpiresAt.Sub(a.expires), g.RefreshExpiresAt.Sub(b.expires))
+		}
 		if !a.revokedAt(f.now) || !a.pointsTo(b) || !b.active() || a.hash == b.hash || !b.matches(g, f.now, old.RefreshExpiresAt, persistent, f.config.TokenHashKey) {
 			t.Error("rotation lost deadline or link")
 		}
@@ -592,6 +600,23 @@ func (f *fixture) checkAccess(t *testing.T, owner, other session.Grant) {
 }
 
 func TestShouldContainRefreshReplay(t *testing.T) {
+	t.Run("should revoke sessions for deleted owner", func(t *testing.T) {
+		f := verified(t)
+		first := f.login(t, ordinary)
+		f.rotate(t, first)
+		f.login(t, remember)
+		f.exec(t, softDelete, f.id)
+		f.logs.Reset()
+		f.invalid(t, first.RefreshToken)
+		const state = "SELECT credential_version, (SELECT count(*) FROM refresh_token WHERE user_id=$1 AND revoked_at IS NULL) FROM app_user WHERE user_id=$1"
+		var version, active int
+		check(t, f.pool.QueryRow(t.Context(), state, f.id).Scan(&version, &active))
+		if active != 0 || version != f.user.CredentialVersion+1 {
+			t.Errorf("active = %d, version = %d, want 0, %d", active, version, f.user.CredentialVersion+1)
+		}
+		f.event(t, warn, refreshWarning, "token replay", f.id)
+	})
+
 	f := verified(t)
 	old := f.login(t, ordinary)
 	f.login(t, remember)
@@ -676,6 +701,8 @@ func (f *fixture) loginWarnings(t *testing.T) {
 
 func TestShouldLogSessionEvents(t *testing.T) {
 	f := verified(t)
+	check(t, f.service.RevokeAll(t.Context(), f.id+1))
+	f.silent(t)
 	f.loginWarnings(t)
 	g := f.login(t, ordinary)
 	secrets := []string{f.user.Username, f.input.Password, g.AccessToken, g.RefreshToken, digest(f.config.TokenHashKey, g.RefreshToken)}

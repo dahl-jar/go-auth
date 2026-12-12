@@ -27,6 +27,8 @@ const (
 	requireAudience         = "should require audience"
 	rejectZeroLifetime      = "should reject zero lifetime"
 	rejectNegativeLifetime  = "should reject negative lifetime"
+	rejectShortLifetime     = "should reject subsecond lifetime"
+	shortLifetime           = 500 * time.Millisecond
 	acceptAudienceArray     = "should accept audience array"
 	acceptZeroVersion       = "should accept zero version with string audience"
 	requireExpiry           = "should require expiry"
@@ -169,7 +171,7 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 		keyError      = "access token secret must contain at least 32 bytes"
 		issuerError   = "access token issuer is required"
 		audienceError = "access token audience is required"
-		lifetimeError = "access token lifetime must be positive"
+		lifetimeError = "access token lifetime must be at least one second"
 		failure       = "NewIssuer returned %T, %v, want nil and %q"
 	)
 	for _, tc := range []struct {
@@ -182,6 +184,7 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 		{requireAudience, func(c *accesstoken.Config) { c.Audience = empty }, audienceError},
 		{rejectZeroLifetime, func(c *accesstoken.Config) { c.Lifetime = zeroLifetime }, lifetimeError},
 		{rejectNegativeLifetime, func(c *accesstoken.Config) { c.Lifetime = -time.Second }, lifetimeError},
+		{rejectShortLifetime, func(c *accesstoken.Config) { c.Lifetime = shortLifetime }, lifetimeError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -272,6 +275,21 @@ func TestShouldIssueJavaAccessClaims(t *testing.T) {
 		}
 		previous = id
 	}
+	checkOversized(t)
+}
+
+func checkOversized(t *testing.T) {
+	t.Helper()
+	const (
+		issuerLength = 3000
+		oversized    = "Issue returned %d bytes, %v, want no token and an error"
+	)
+	large := accessConfig()
+	large.Issuer = strings.Repeat(separator, issuerLength)
+	token, err := newIssuer(t, large).Issue(accessUserID, accessVersion)
+	if token != empty || err == nil {
+		t.Errorf(oversized, len(token), err)
+	}
 }
 
 func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
@@ -347,10 +365,15 @@ func invalidClaims() []claimCase {
 		paddingBytes   = 4096
 		padding        = "padding"
 		oversized      = "should reject oversized signed tokens"
+		futureStart    = "should reject tokens before their start time"
+		notBefore      = "nbf"
+		notYetValid    = "not yet valid"
+		nextSecond     = accessStart + 1
 	)
 
 	return []claimCase{
 		{requireExpiry, missingExpiry, func(c map[string]any) { delete(c, expiry) }},
+		{futureStart, notYetValid, func(c map[string]any) { c[notBefore] = nextSecond }},
 		{requireIssuer, wrongIssuer, func(c map[string]any) { delete(c, issuerField) }},
 		{requireAudience, wrongAudience, func(c map[string]any) { delete(c, audienceField) }},
 		{requireVersion, missingVersion, func(c map[string]any) { delete(c, version) }},

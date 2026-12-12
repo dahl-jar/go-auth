@@ -37,11 +37,11 @@ type Store interface {
 
 type Tx interface {
 	LockUserByIdentifier(ctx context.Context, username, email string) (StoredUser, error)
-	LockUserByRefreshTokenHash(ctx context.Context, tokenHash string) (userID int64, credentialVersion int, err error)
+	LockUserByRefreshTokenHash(ctx context.Context, tokenHash string) (userID int64, credentialVersion int, deleted bool, err error)
 	LockRefreshToken(ctx context.Context, tokenHash string) (StoredRefreshToken, error)
 	InsertRefreshToken(ctx context.Context, token NewRefreshToken) (int64, error)
 	MarkRefreshTokenRotated(ctx context.Context, id, replacedBy int64, at time.Time) error
 	RevokeRefreshToken(ctx context.Context, tokenHash string, at time.Time) (bool, error)
-	RevokeUserRefreshTokens(ctx context.Context, userID int64, at time.Time) error
+	RevokeUserRefreshTokens(ctx context.Context, userID int64, at time.Time) (bool, error)
 	ReplacePasswordHash(ctx context.Context, userID int64, hash string) error
 }

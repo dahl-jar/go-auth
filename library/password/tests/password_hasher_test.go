@@ -127,6 +127,9 @@ func TestShouldRequestReplacementForChangedCosts(t *testing.T) {
 	stored := hash(t, newHasher(t, fastConfig), input)
 	memory, iterations, threads := fastConfig, fastConfig, fastConfig
 	memory.Argon2MemoryKiB = higherMemory
+	writer := memory
+	writer.WriteBcrypt = true
+	verify(t, newHasher(t, writer), input, stored, password.Match{Matches: true}, nil)
 	iterations.Argon2Time = higherTime
 	threads.Argon2Threads = higherThreads
 	for _, tc := range []struct {
@@ -269,8 +272,16 @@ func TestShouldRefuseMalformedHashes(t *testing.T) {
 	h := newHasher(t, fastConfig)
 	input := phrase()
 	stored := hash(t, h, input)
+	encoded := bcryptHash(t, input)
+	const invalid = "!"
 	t.Run("should reject an extra bcrypt byte", func(t *testing.T) {
-		rejectBcrypt(t, input, bcryptHash(t, input)+suffix)
+		rejectBcrypt(t, input, encoded+suffix)
+	})
+	t.Run("should reject an invalid bcrypt salt", func(t *testing.T) {
+		rejectBcrypt(t, input, springHeader+invalid+encoded[len(springHeader)+1:])
+	})
+	t.Run("should reject an invalid bcrypt checksum", func(t *testing.T) {
+		rejectBcrypt(t, input, encoded[:len(encoded)-1]+invalid)
 	})
 	const version, oldVersion = "v=19", "v=16"
 	const badBits = "B"
