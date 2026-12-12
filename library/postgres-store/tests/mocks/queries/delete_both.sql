@@ -1,0 +1,1 @@
+DELETE FROM refresh_token WHERE refresh_token_id IN ($1, $2);

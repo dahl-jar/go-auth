@@ -1,0 +1,1 @@
+ALTER TABLE app_user ADD CONSTRAINT bcrypt_only CHECK (password_hash LIKE '$2a$%')

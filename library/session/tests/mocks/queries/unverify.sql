@@ -1,0 +1,1 @@
+UPDATE app_user SET email_verified_at=NULL WHERE user_id=$1
