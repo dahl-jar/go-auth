@@ -1,77 +1,49 @@
-# go-auth
+<h1 align="center">go-auth</h1>
 
-Go applications use go-auth to hash passwords, issue access tokens and manage refresh sessions.
-The optional postgresstore package stores sessions in Postgres.
+<p align="center">
+  Go library that hashes passwords, issues access tokens and stores refresh sessions in Postgres.
+</p>
 
-Login reads the user through `Store.UserByIdentifier` and verifies the password before the transaction.
-If the password needs a new hash, Login computes it before locking the user.
-Inside the transaction, Login checks that the user ID and hash still match and the email remains verified.
-It saves any replacement hash and issues the session with the locked user's credential version.
+## Passwords
 
-The session logger records `logged in`, `rotated refresh token`, `logged out` and `revoked sessions` at Info.
-It records `refused login` and `refused refresh` at Warn with a reason.
+Go 1.27 · Argon2id · bcrypt
 
-## Sessions
-
-Set `SessionLifetime` and `RememberedLifetime` to at least one second, or use zero for the defaults.
-The defaults are 24 hours for ordinary sessions and 30 days for remembered sessions.
-`Login` returns the deadline that Postgres stores to the microsecond.
-`Refresh` rotates the token and keeps that deadline.
-
-`Logout` revokes the newest refresh token in the session, even when given an earlier token.
-Other sessions stay active. Existing access tokens stay valid until expiry or a credential change.
-
-`RevokeAll` revokes all refresh tokens for the user and increments the credential version.
-If the user ID is missing, `RevokeAll` returns nil without a log entry.
-Reusing a rotated token has the same effect as `RevokeAll`.
-Both revoke sessions for soft-deleted users. `Refresh` refuses all tokens for these users.
+The `password` package hashes passwords with Argon2id or bcrypt and verifies stored hashes in both formats. Verification reports when a matching hash needs rehashing, runs a dummy check for absent users and limits concurrent hash work.
 
 ## Access tokens
 
-Access tokens require a lifetime of at least one second.
-If a signed token exceeds 4096 bytes, `Issue` returns an error and `Parse` rejects it as malformed.
-`CheckAccessToken` checks the token and compares its credential version with the user's stored version.
-It rejects tokens for missing or soft-deleted users and tokens issued before a full revocation.
+golang-jwt v5 · HS256
 
-## Schema
+The `access-token` package issues and parses HS256 JWT access tokens with a user ID and credential version. Parsing checks the signature, algorithm, issuer, audience, expiry and 4096-byte size limit.
 
-The store embeds one SQL statement per file from `library/postgres-store/queries/`.
+## Sessions
 
-The refresh token table differs from BetterReads V11 in three ways:
+Go 1.27 · HMAC-SHA256 · slog
 
-- It includes the `persistent` column from BetterReads V45.
-- A partial index covers non-null values of `replaced_by`.
-- `replaced_by` uses `ON DELETE NO ACTION` to preserve the link that identifies replay.
+### Login
 
-Delete a rotated token before its successor or delete both in one statement.
-Deleting the user deletes the entire chain.
+Verifies the user's password and email status, replaces outdated password hashes and issues an access token with a hashed opaque refresh token.
 
-## Install
+### Refresh
 
-Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/password`, `/access-token`, `/session` or `/postgres-store`.
+Rotates an active refresh token with the same deadline, and revokes all user sessions when a caller reuses a rotated token.
 
-## Start the test database
+### Logout
 
-From the repository root, export PGPASSWORD with a nonempty test password in the shell.
-Keep the same shell for Compose and the tests.
+Revokes the active refresh token chain for one session.
 
-```sh
-export TEST_DATABASE_URL='postgres://auth@localhost:54329/auth?sslmode=disable'
-docker compose -f docker/compose.yaml up -d --wait postgres
-```
+### Revoke all
 
-The database tests require TEST_DATABASE_URL and read the password from PGPASSWORD.
+Revokes every refresh token for a user and increments the credential version to invalidate existing access tokens.
 
-## Run the gate
+### Access check
 
-Use Go with race detection support. Run all Go commands from `library/`.
-Run each command in order. Stop at the first failure.
+Parses an access token and checks that its credential version matches the user's stored version.
 
-```sh
-go mod tidy -diff
-go vet ./...
-go fix -diff ./...
-go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
-go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-go test -race -shuffle=on ./...
-```
+## Postgres store
+
+pgx v5 · Postgres 17
+
+The `postgres-store` package implements the session store and transaction interfaces over a `pgxpool` connection pool. It embeds the `app_user` and `refresh_token` schema along with one SQL statement per file.
+
+[Use and test the library](library/README.md).
