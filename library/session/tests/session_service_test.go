@@ -24,21 +24,30 @@ import (
 )
 
 const (
-	day               = 24 * time.Hour
-	month             = 30 * day
-	ordinary          = false
-	remember          = true
-	keySize           = 32
-	memory            = 64
-	iterations        = 1
-	lanes             = 1
-	workers           = 2
-	info              = "INFO"
-	warn              = "WARN"
+	day      = 24 * time.Hour
+	month    = 30 * day
+	ordinary = false
+	remember = true
+)
+
+const (
+	keySize    = 32
+	memory     = 64
+	iterations = 1
+	lanes      = 1
+	workers    = 2
+)
+
+const (
+	info    = "INFO"
+	warn    = "WARN"
+	changed = ": credential version mismatch"
+)
+
+const (
 	readRows          = "SELECT refresh_token_id,user_id,token_hash,issued_at,expires_at,persistent,revoked_at,replaced_by FROM refresh_token ORDER BY refresh_token_id"
 	readHash          = "SELECT password_hash,credential_version FROM app_user WHERE user_id=$1"
 	bump              = "UPDATE app_user SET credential_version=credential_version+1 WHERE user_id=$1"
-	changed           = ": credential version mismatch"
 	softDelete        = "UPDATE app_user SET deleted_at=NOW() WHERE user_id=$1"
 	requirePersistent = "ALTER TABLE refresh_token ADD CONSTRAINT must_persist CHECK (persistent) NOT VALID"
 	requireUnique     = "ALTER TABLE refresh_token ADD CONSTRAINT one_session UNIQUE (user_id) DEFERRABLE INITIALLY DEFERRED"
@@ -869,7 +878,6 @@ func (f *fixture) probeLogin(t *testing.T, persistent bool, starts int) session.
 
 func TestShouldRejectChangedCredentials(t *testing.T) {
 	const changed = "credentials changed"
-	const unverified = "email not verified"
 	const replace = "UPDATE app_user SET password_hash=$2 WHERE user_id=$1"
 	const unverify = "UPDATE app_user SET email_verified_at=NULL WHERE user_id=$1"
 	const timeout = 2 * time.Second
@@ -879,7 +887,7 @@ func TestShouldRejectChangedCredentials(t *testing.T) {
 	}{
 		{"should reject a changed password", replace, changed, session.ErrInvalidCredentials},
 		{"should reject a deleted user", softDelete, changed, session.ErrInvalidCredentials},
-		{"should require email verification again", unverify, unverified, session.ErrEmailNotVerified},
+		{"should require email verification again", unverify, "email not verified", session.ErrEmailNotVerified},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := legacy(t, mocks.Bcrypt)

@@ -15,7 +15,6 @@ const (
 	maxTokenBytes      = 4096
 	minimumSecretBytes = 32
 	minimumLifetime    = time.Second
-	reasonFormat       = "%w: %s"
 	algorithm          = "alg"
 	wrongIssuer        = "wrong issuer"
 	wrongAudience      = "wrong audience"
@@ -121,7 +120,7 @@ func (i *Issuer) signingKey(_ *jwt.Token) (any, error) {
 }
 
 func invalid(reason string) (Claims, error) {
-	return Claims{}, fmt.Errorf(reasonFormat, ErrInvalid, reason)
+	return Claims{}, fmt.Errorf("%w: %s", ErrInvalid, reason)
 }
 
 func reason(err error, token *jwt.Token, claims *accessClaims) string {

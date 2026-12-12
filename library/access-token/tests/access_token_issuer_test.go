@@ -21,27 +21,32 @@ import (
 const (
 	requireIssuer   = "should require issuer"
 	requireAudience = "should require audience"
-	shortLifetime   = 500 * time.Millisecond
-	accessIssuer    = "example-issuer"
-	accessAudience  = "example-api"
-	accessLifetime  = 2 * time.Hour
-	accessStart     = 1700000000
-	accessEnd       = 1700007200
-	accessKeyBytes  = 32
-	accessUserID    = 4294967297
-	accessVersion   = 7
-	javaHeader      = `{"alg":"HS256"}`
-	algorithm       = "alg"
-	issuerField     = "iss"
-	audienceField   = "aud"
-	subject         = "sub"
-	version         = "cv"
-	issuedAt        = "iat"
-	expiry          = "exp"
-	tokenID         = "jti"
 	invalidPrefix   = "invalid access token: "
 	refusal         = "Parse returned %+v, %v, want zero claims and %q"
 	acceptance      = "Parse returned %+v, %v, want %+v and no error"
+)
+
+const (
+	shortLifetime  = 500 * time.Millisecond
+	accessIssuer   = "example-issuer"
+	accessAudience = "example-api"
+	accessLifetime = 2 * time.Hour
+	accessStart    = 1700000000
+	accessEnd      = 1700007200
+	accessKeyBytes = 32
+	accessUserID   = 4294967297
+	accessVersion  = 7
+)
+
+const (
+	algorithm     = "alg"
+	issuerField   = "iss"
+	audienceField = "aud"
+	subject       = "sub"
+	version       = "cv"
+	issuedAt      = "iat"
+	expiry        = "exp"
+	tokenID       = "jti"
 )
 
 func accessConfig() accesstoken.Config {
@@ -87,7 +92,7 @@ func sign(t *testing.T, input string, mac hash.Hash) string {
 
 func signedAccessToken(t *testing.T, secret []byte, claims map[string]any) string {
 	t.Helper()
-	return sign(t, signingInput(t, javaHeader, claims), hmac.New(sha256.New, secret))
+	return sign(t, signingInput(t, `{"alg":"HS256"}`, claims), hmac.New(sha256.New, secret))
 }
 
 func readAccessToken(secret []byte, token string) (map[string]any, map[string]json.RawMessage, error) {
@@ -141,7 +146,6 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 	const (
 		shortKey      = accessKeyBytes - 1
 		lifetimeError = "access token lifetime must be at least one second"
-		failure       = "NewIssuer returned %T, %v, want nil and %q"
 	)
 	for _, tc := range []struct {
 		name string
@@ -163,7 +167,7 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 			issuer, err := accesstoken.NewIssuer(config)
 
 			if issuer != nil || err == nil || err.Error() != tc.want {
-				t.Errorf(failure, issuer, err, tc.want)
+				t.Errorf("NewIssuer returned %T, %v, want nil and %q", issuer, err, tc.want)
 			}
 		})
 	}
@@ -201,11 +205,8 @@ func readID(raw json.RawMessage, validID *regexp.Regexp) (string, error) {
 func TestShouldIssueJavaAccessClaims(t *testing.T) {
 	t.Parallel()
 	const (
-		fields    = 7
-		pattern   = "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-		badHeader = "header %v, field 2 %d"
-		badField  = "%s = %s, want %s"
-		badID     = "invalid UUIDv4: %q, %v"
+		fields  = 7
+		pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 	)
 	config := accessConfig()
 	key := bytes.Clone(config.Secret)
@@ -225,16 +226,16 @@ func TestShouldIssueJavaAccessClaims(t *testing.T) {
 			t.Fatal(err)
 		}
 		if header[algorithm] != "HS256" || len(payload) != fields {
-			t.Errorf(badHeader, header, len(payload))
+			t.Errorf("header %v, field count %d", header, len(payload))
 		}
 		for field, want := range expected {
 			if !bytes.Equal(payload[field], want) {
-				t.Errorf(badField, field, payload[field], want)
+				t.Errorf("%s = %s, want %s", field, payload[field], want)
 			}
 		}
 		id, err := readID(payload[tokenID], validID)
 		if err != nil {
-			t.Errorf(badID, id, err)
+			t.Errorf("invalid UUIDv4: %q, %v", id, err)
 		}
 		if id == previous {
 			t.Error("issued tokens have the same ID")
@@ -246,21 +247,17 @@ func TestShouldIssueJavaAccessClaims(t *testing.T) {
 
 func checkOversized(t *testing.T) {
 	t.Helper()
-	const (
-		issuerLength = 3000
-		oversized    = "Issue returned %d bytes, %v, want no token and an error"
-	)
+	const issuerLength = 3000
 	large := accessConfig()
 	large.Issuer = strings.Repeat(".", issuerLength)
 	token, err := newIssuer(t, large).Issue(accessUserID, accessVersion)
 	if token != "" || err == nil {
-		t.Errorf(oversized, len(token), err)
+		t.Errorf("Issue returned %d bytes, %v, want no token and an error", len(token), err)
 	}
 }
 
 func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
 	t.Parallel()
-	const failure = "iat = %d, want [%d, %d]"
 	config := accessConfig()
 	config.Now = nil
 	issuer := newIssuer(t, config)
@@ -280,7 +277,7 @@ func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	if timestamp < before || timestamp > after {
-		t.Errorf(failure, timestamp, before, after)
+		t.Errorf("iat = %d, want [%d, %d]", timestamp, before, after)
 	}
 }
 

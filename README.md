@@ -22,7 +22,7 @@ Go 1.27 · HMAC-SHA256 · slog
 
 ### Login
 
-Verifies the user's password and email status, replaces outdated password hashes and issues an access token with a hashed opaque refresh token.
+Verifies the user's password and email status, replaces outdated password hashes and issues an access token and an opaque refresh token, while the store keeps only the hash of the refresh token.
 
 ### Refresh
 

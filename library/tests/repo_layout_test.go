@@ -31,7 +31,6 @@ var rules = [...]string{goPlacement, testPlacement, noTestdata, flatUnits, folde
 
 func TestShouldKeepRepoLayout(t *testing.T) {
 	t.Parallel()
-	const violation = "%s: %s"
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +45,7 @@ func TestShouldKeepRepoLayout(t *testing.T) {
 		t.Run(rule, func(t *testing.T) {
 			t.Parallel()
 			for _, relPath := range findings[rule] {
-				t.Errorf(violation, relPath, rule)
+				t.Errorf("%s: %s", relPath, rule)
 			}
 		})
 	}
@@ -54,7 +53,6 @@ func TestShouldKeepRepoLayout(t *testing.T) {
 
 func TestShouldDetectLayoutViolations(t *testing.T) {
 	t.Parallel()
-	const mismatch = "%s = %v, want %v"
 
 	for _, row := range layoutCases() {
 		t.Run(row.name, func(t *testing.T) {
@@ -67,7 +65,7 @@ func TestShouldDetectLayoutViolations(t *testing.T) {
 			for _, rule := range rules {
 				got, want := findings[rule], row.want[rule]
 				if !slices.Equal(got, want) {
-					t.Errorf(mismatch, rule, got, want)
+					t.Errorf("%s = %v, want %v", rule, got, want)
 				}
 			}
 		})

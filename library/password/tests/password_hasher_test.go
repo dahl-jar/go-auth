@@ -18,31 +18,37 @@ import (
 )
 
 const (
-	fastMemory      = 64
-	fastTime        = 1
-	fastThreads     = 1
-	defaultMemory   = 65536
-	defaultTime     = 3
-	defaultThreads  = 4
-	boundaryMemory  = 32
-	higherMemory    = 128
-	higherTime      = 2
-	higherThreads   = 2
-	extendedTime    = 7
-	saltBytes       = 16
-	keyBytes        = 32
-	springCost      = 10
-	springHeader    = "$2a$10$"
-	springPrefix    = "$2a$"
-	defaultHeader   = "$argon2id$v=19$m=65536,t=3,p=4$"
-	boundaryHeader  = "$argon2id$v=19$m=32,t=1,p=4$"
-	fastParams      = "m=64,t=1,p=1"
-	accent          = "é"
-	accentCount     = 36
-	suffix          = "x"
-	twoSlots        = 2
-	defaultCapacity = 0
+	fastMemory     = 64
+	fastTime       = 1
+	fastThreads    = 1
+	defaultMemory  = 65536
+	defaultTime    = 3
+	defaultThreads = 4
+	boundaryMemory = 32
+	higherMemory   = 128
+	higherTime     = 2
+	higherThreads  = 2
+	extendedTime   = 7
+	saltBytes      = 16
+	keyBytes       = 32
 )
+
+const (
+	springCost     = 10
+	springHeader   = "$2a$10$"
+	springPrefix   = "$2a$"
+	defaultHeader  = "$argon2id$v=19$m=65536,t=3,p=4$"
+	boundaryHeader = "$argon2id$v=19$m=32,t=1,p=4$"
+	fastParams     = "m=64,t=1,p=1"
+)
+
+const (
+	accent      = "é"
+	accentCount = 36
+	suffix      = "x"
+)
+
+const defaultCapacity = 0
 
 var fastConfig = password.Config{Argon2MemoryKiB: fastMemory, Argon2Time: fastTime, Argon2Threads: fastThreads}
 
@@ -468,7 +474,7 @@ func TestShouldRespectHashCapacity(t *testing.T) {
 		name            string
 		capacity, slots int
 	}{
-		{"should default to one slot", defaultCapacity, 1}, {"should allow two slots", twoSlots, twoSlots},
+		{"should default to one slot", defaultCapacity, 1}, {"should allow two slots", 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
