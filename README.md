@@ -14,7 +14,7 @@ The `password` package hashes passwords with Argon2id or bcrypt and verifies sto
 
 golang-jwt v5 · HS256
 
-The `access-token` package issues and parses HS256 JWT access tokens with a user ID and credential version. Parsing checks the signature, algorithm, issuer, audience, expiry and 4096-byte size limit.
+The `access-token` package issues and parses HS256 JWT access tokens with a user ID and credential version. Parsing checks the signature, algorithm, issuer, audience, expiry and size limit of 4096 bytes.
 
 ## Sessions
 
@@ -26,7 +26,7 @@ Verifies the user's password and email status, replaces outdated password hashes
 
 ### Refresh
 
-Rotates an active refresh token with the same deadline, and revokes all user sessions when a caller reuses a rotated token.
+Rotates an active refresh token with the same deadline and, when a caller reuses a rotated token, revokes all user sessions.
 
 ### Logout
 
@@ -44,6 +44,6 @@ Parses an access token and checks that its credential version matches the user's
 
 pgx v5 · Postgres 17
 
-The `postgres-store` package implements the session store and transaction interfaces over a `pgxpool` connection pool. It embeds the `app_user` and `refresh_token` schema along with one SQL statement per file.
+The `postgres-store` package implements the session store and transaction interfaces over a `pgxpool` connection pool. It embeds the `app_user` and `refresh_token` schema and SQL files with one statement per file.
 
 [Use and test the library](library/README.md).
