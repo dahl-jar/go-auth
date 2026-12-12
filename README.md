@@ -35,6 +35,8 @@ It rejects tokens for missing or soft-deleted users and tokens issued before a f
 
 ## Schema
 
+The store embeds one SQL statement per file from `library/postgres-store/queries/`.
+
 The refresh token table differs from BetterReads V11 in three ways:
 
 - It includes the `persistent` column from BetterReads V45.

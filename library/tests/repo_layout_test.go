@@ -26,6 +26,7 @@ const (
 	slash         = "/"
 	modulePrefix  = moduleDir + slash
 	moduleTests   = modulePrefix + testsDir
+	storeQueries  = modulePrefix + "postgres-store/queries"
 	unitMocks     = testsDir + slash + mocksDir
 
 	goPlacement   = "should keep Go files in the module packages"
@@ -172,6 +173,7 @@ func approvedTree() fstest.MapFS {
 		userMocks    = "library/session/tests/mocks/user_mocks.go"
 		postgres     = "library/postgres-store/postgres_session_store.go"
 		schema       = "library/postgres-store/schema.sql"
+		query        = "library/postgres-store/queries/read_user.sql"
 		postgresTest = "library/postgres-store/tests/postgres_session_store_test.go"
 		database     = "library/postgres-store/postgres-store-test/test_database.go"
 	)
@@ -197,6 +199,7 @@ func approvedTree() fstest.MapFS {
 		userMocks:    {},
 		postgres:     {},
 		schema:       {},
+		query:        {},
 		postgresTest: {},
 		database:     {},
 	}
@@ -243,7 +246,7 @@ func checkFolder(findings map[string][]string, relPath, name string) {
 func checkFile(findings map[string][]string, relPath, parent, name string) {
 	relative, inside := strings.CutPrefix(parent, modulePrefix)
 	unit, child, _ := strings.Cut(relative, slash)
-	inPackage := inside && !strings.HasSuffix(unit, helperSuffix)
+	inPackage := inside && parent != storeQueries && !strings.HasSuffix(unit, helperSuffix)
 	if strings.HasSuffix(name, goSuffix) && !inPackage {
 		findings[goPlacement] = append(findings[goPlacement], relPath)
 	}
@@ -261,7 +264,7 @@ func inTestsFolder(parent, unit, child string, inPackage bool) bool {
 
 func allowedChild(relPath string) bool {
 	relative, inside := strings.CutPrefix(relPath, modulePrefix)
-	if !inside {
+	if !inside || relPath == storeQueries {
 		return true
 	}
 	unit, child, nested := strings.Cut(relative, slash)

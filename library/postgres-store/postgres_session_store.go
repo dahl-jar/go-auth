@@ -25,72 +25,41 @@ type (
 	sessionTx    struct{ tx pgx.Tx }
 )
 
-const (
-	readVersion = `SELECT credential_version
-FROM app_user
-WHERE user_id = $1
-  AND deleted_at IS NULL;`
-	readUser = `SELECT user_id,
-       password_hash,
-       email_verified_at IS NOT NULL AS email_verified,
-       credential_version
-FROM app_user
-WHERE deleted_at IS NULL
-  AND (lower(username) = lower($1) OR email = $2)
-ORDER BY (lower(username) = lower($1)) DESC
-LIMIT 1`
-	lockUser  = readUser + ` FOR UPDATE;`
-	lockOwner = `SELECT u.user_id, u.credential_version, u.deleted_at IS NOT NULL AS deleted
-FROM app_user AS u
-INNER JOIN refresh_token AS rt ON rt.user_id = u.user_id
-WHERE rt.token_hash = $1
-FOR UPDATE OF u;`
-	lockToken = `SELECT refresh_token_id,
-       user_id,
-       expires_at,
-       revoked_at,
-       replaced_by,
-       persistent
-FROM refresh_token
-WHERE token_hash = $1
-FOR UPDATE;`
-	insertRefresh = `INSERT INTO refresh_token (user_id, token_hash, issued_at, expires_at, persistent)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING refresh_token_id;`
-	markRotated = `UPDATE refresh_token
-SET revoked_at = $3,
-    replaced_by = $2
-WHERE refresh_token_id = $1
-  AND revoked_at IS NULL;`
-	revokeChain = `WITH RECURSIVE chain AS (
-    SELECT refresh_token_id, replaced_by, user_id
-    FROM refresh_token
-    WHERE token_hash = $1
-    UNION
-    SELECT rt.refresh_token_id, rt.replaced_by, rt.user_id
-    FROM refresh_token AS rt
-    INNER JOIN chain AS c ON rt.refresh_token_id = c.replaced_by AND rt.user_id = c.user_id
-)
-UPDATE refresh_token
-SET revoked_at = $2
-WHERE refresh_token_id IN (SELECT refresh_token_id FROM chain)
-  AND revoked_at IS NULL;`
-	lockUserByID = `SELECT user_id
-FROM app_user
-WHERE user_id = $1
-FOR UPDATE;`
-	raiseVersion = `UPDATE app_user
-SET credential_version = credential_version + 1
-WHERE user_id = $1;`
-	revokeUserTokens = `UPDATE refresh_token
-SET revoked_at = $2
-WHERE user_id = $1
-  AND revoked_at IS NULL;`
-	updateHash = `UPDATE app_user
-SET password_hash = $2
-WHERE user_id = $1
-  AND deleted_at IS NULL;`
-)
+//go:embed queries/read_credential_version.sql
+var readCredentialVersion string
+
+//go:embed queries/read_user.sql
+var readUser string
+
+//go:embed queries/lock_user.sql
+var lockUser string
+
+//go:embed queries/lock_owner.sql
+var lockOwner string
+
+//go:embed queries/lock_refresh_token.sql
+var lockRefreshToken string
+
+//go:embed queries/insert_refresh_token.sql
+var insertRefreshToken string
+
+//go:embed queries/mark_refresh_token_rotated.sql
+var markRefreshTokenRotated string
+
+//go:embed queries/revoke_session_chain.sql
+var revokeSessionChain string
+
+//go:embed queries/lock_user_by_id.sql
+var lockUserByID string
+
+//go:embed queries/raise_credential_version.sql
+var raiseCredentialVersion string
+
+//go:embed queries/revoke_user_refresh_tokens.sql
+var revokeUserRefreshTokens string
+
+//go:embed queries/replace_password_hash.sql
+var replacePasswordHash string
 
 func New(pool *pgxpool.Pool) *SessionStore { return &SessionStore{pool: pool} }
 func (s *SessionStore) InTransaction(ctx context.Context, work func(tx session.Tx) error) error {
@@ -108,7 +77,7 @@ func lookupError(err, missing error) error {
 
 func (s *SessionStore) CredentialVersion(ctx context.Context, userID int64) (int, error) {
 	var version int
-	if err := s.pool.QueryRow(ctx, readVersion, userID).Scan(&version); err != nil {
+	if err := s.pool.QueryRow(ctx, readCredentialVersion, userID).Scan(&version); err != nil {
 		return 0, lookupError(err, session.ErrUserNotFound)
 	}
 	return version, nil
@@ -141,7 +110,7 @@ func (s sessionTx) LockUserByRefreshTokenHash(ctx context.Context, tokenHash str
 
 func (s sessionTx) LockRefreshToken(ctx context.Context, tokenHash string) (session.StoredRefreshToken, error) {
 	var r session.StoredRefreshToken
-	err := s.tx.QueryRow(ctx, lockToken, tokenHash).Scan(&r.ID, &r.UserID, &r.ExpiresAt, &r.RevokedAt, &r.ReplacedBy, &r.Persistent)
+	err := s.tx.QueryRow(ctx, lockRefreshToken, tokenHash).Scan(&r.ID, &r.UserID, &r.ExpiresAt, &r.RevokedAt, &r.ReplacedBy, &r.Persistent)
 	if err != nil {
 		return session.StoredRefreshToken{}, lookupError(err, session.ErrRefreshTokenNotFound)
 	}
@@ -150,7 +119,7 @@ func (s sessionTx) LockRefreshToken(ctx context.Context, tokenHash string) (sess
 
 func (s sessionTx) InsertRefreshToken(ctx context.Context, token session.NewRefreshToken) (int64, error) {
 	var id int64
-	err := s.tx.QueryRow(ctx, insertRefresh, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent).Scan(&id)
+	err := s.tx.QueryRow(ctx, insertRefreshToken, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -158,7 +127,7 @@ func (s sessionTx) InsertRefreshToken(ctx context.Context, token session.NewRefr
 }
 
 func (s sessionTx) MarkRefreshTokenRotated(ctx context.Context, id, replacedBy int64, at time.Time) error {
-	tag, err := s.tx.Exec(ctx, markRotated, id, replacedBy, at)
+	tag, err := s.tx.Exec(ctx, markRefreshTokenRotated, id, replacedBy, at)
 	if err != nil {
 		return err
 	}
@@ -176,7 +145,7 @@ func (s sessionTx) RevokeRefreshToken(ctx context.Context, tokenHash string, at 
 	if err != nil {
 		return false, err
 	}
-	tag, err := s.tx.Exec(ctx, revokeChain, tokenHash, at)
+	tag, err := s.tx.Exec(ctx, revokeSessionChain, tokenHash, at)
 	if err != nil {
 		return false, err
 	}
@@ -192,15 +161,15 @@ func (s sessionTx) RevokeUserRefreshTokens(ctx context.Context, userID int64, at
 	if err != nil {
 		return false, err
 	}
-	if _, err := s.tx.Exec(ctx, raiseVersion, userID); err != nil {
+	if _, err := s.tx.Exec(ctx, raiseCredentialVersion, userID); err != nil {
 		return false, err
 	}
-	_, err = s.tx.Exec(ctx, revokeUserTokens, userID, at)
+	_, err = s.tx.Exec(ctx, revokeUserRefreshTokens, userID, at)
 	return err == nil, err
 }
 
 func (s sessionTx) ReplacePasswordHash(ctx context.Context, userID int64, hash string) error {
-	tag, err := s.tx.Exec(ctx, updateHash, userID, hash)
+	tag, err := s.tx.Exec(ctx, replacePasswordHash, userID, hash)
 	if err != nil {
 		return err
 	}
