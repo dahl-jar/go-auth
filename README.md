@@ -51,8 +51,6 @@ flowchart LR
 
 Rotates an active refresh token with the same deadline and, when a caller reuses a rotated token, revokes all user sessions.
 
-A dashed arrow ends in a refused refresh:
-
 ```mermaid
 flowchart LR
   Refresh([Refresh]) --> Check[Check token]
