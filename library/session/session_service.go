@@ -19,26 +19,12 @@ const (
 	defaultRememberedLifetime = 30 * defaultSessionLifetime
 	minLifetime               = time.Second
 	minTokenHashKeyBytes      = 32
-	nulByte                   = '\x00'
-	empty                     = ""
 	userKey                   = "user_id"
 	reasonKey                 = "reason"
 	loginRefused              = "refused login"
 	refreshRefused            = "refused refresh"
-	loggedIn                  = "logged in"
-	rotated                   = "rotated refresh token"
-	loggedOut                 = "logged out"
-	revokedAll                = "revoked sessions"
-	changed                   = "credentials changed"
-	absent                    = "user not found"
-	wrongPassword             = "wrong password"
 	unverified                = "email not verified"
-	emptyToken                = "empty token"
 	missingOwner              = "owner not found"
-	missingToken              = "token not found"
-	replay                    = "token replay"
-	revoked                   = "token revoked"
-	expired                   = "token expired"
 )
 
 type Config struct {
@@ -135,7 +121,7 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
 	if err != nil {
 		return Grant{}, err
 	}
-	s.config.Logger.InfoContext(ctx, loggedIn, userKey, result.UserID)
+	s.config.Logger.InfoContext(ctx, "logged in", userKey, result.UserID)
 	return result, nil
 }
 
@@ -143,33 +129,33 @@ func (s *Service) authenticate(ctx context.Context, input LoginInput) (StoredUse
 	identifier := input.Identifier
 	var user StoredUser
 	err := ErrUserNotFound
-	if utf8.ValidString(identifier) && !strings.ContainsRune(identifier, nulByte) {
+	if utf8.ValidString(identifier) && !strings.ContainsRune(identifier, '\x00') {
 		user, err = s.config.Store.UserByIdentifier(ctx, identifier, strings.ToLower(identifier))
 	}
 	if errors.Is(err, ErrUserNotFound) {
 		if err := s.config.Passwords.VerifyAbsentUser(ctx, input.Password); err != nil {
-			return StoredUser{}, empty, err
+			return StoredUser{}, "", err
 		}
-		s.config.Logger.WarnContext(ctx, loginRefused, reasonKey, absent)
-		return StoredUser{}, empty, ErrInvalidCredentials
+		s.config.Logger.WarnContext(ctx, loginRefused, reasonKey, "user not found")
+		return StoredUser{}, "", ErrInvalidCredentials
 	}
 	if err != nil {
-		return StoredUser{}, empty, err
+		return StoredUser{}, "", err
 	}
 	match, err := s.config.Passwords.Verify(ctx, input.Password, user.PasswordHash)
 	if err != nil {
-		return StoredUser{}, empty, err
+		return StoredUser{}, "", err
 	}
 	if !match.Matches {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, wrongPassword)
-		return StoredUser{}, empty, ErrInvalidCredentials
+		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, "wrong password")
+		return StoredUser{}, "", ErrInvalidCredentials
 	}
 	if !user.EmailVerified {
 		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
-		return StoredUser{}, empty, ErrEmailNotVerified
+		return StoredUser{}, "", ErrEmailNotVerified
 	}
 	if !match.NeedsRehash {
-		return user, empty, nil
+		return user, "", nil
 	}
 	hash, err := s.config.Passwords.Hash(ctx, input.Password)
 	return user, hash, err
@@ -181,14 +167,14 @@ func (s *Service) confirm(ctx context.Context, tx Tx, identifier string, verifie
 		return StoredUser{}, err
 	}
 	if err != nil || user.ID != verified.ID || user.PasswordHash != verified.PasswordHash {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, verified.ID, reasonKey, changed)
+		s.config.Logger.WarnContext(ctx, loginRefused, userKey, verified.ID, reasonKey, "credentials changed")
 		return StoredUser{}, ErrInvalidCredentials
 	}
 	if !user.EmailVerified {
 		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
 		return StoredUser{}, ErrEmailNotVerified
 	}
-	if replacement != empty {
+	if replacement != "" {
 		if err := tx.ReplacePasswordHash(ctx, user.ID, replacement); err != nil {
 			return StoredUser{}, err
 		}
@@ -214,8 +200,8 @@ func (s *Service) grant(ctx context.Context, tx Tx, row NewRefreshToken, version
 }
 
 func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, error) {
-	if refreshToken == empty {
-		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, emptyToken)
+	if refreshToken == "" {
+		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
 		return Grant{}, ErrInvalidRefreshToken
 	}
 	digest := hashOpaqueToken(s.config.TokenHashKey, refreshToken)
@@ -227,7 +213,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, erro
 		return err
 	})
 	if owner != nil {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, *owner, reasonKey, replay)
+		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, *owner, reasonKey, "token replay")
 		if err != nil {
 			return Grant{}, errors.Join(ErrInvalidRefreshToken, err)
 		}
@@ -236,7 +222,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, erro
 	if err != nil {
 		return Grant{}, err
 	}
-	s.config.Logger.InfoContext(ctx, rotated, userKey, result.UserID)
+	s.config.Logger.InfoContext(ctx, "rotated refresh token", userKey, result.UserID)
 	return result, nil
 }
 
@@ -246,12 +232,12 @@ func (t StoredRefreshToken) wasRotated() bool {
 
 func (t StoredRefreshToken) inactiveReason(now time.Time) string {
 	if t.RevokedAt != nil {
-		return revoked
+		return "token revoked"
 	}
 	if !now.Before(t.ExpiresAt) {
-		return expired
+		return "token expired"
 	}
-	return empty
+	return ""
 }
 
 func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int64, error) {
@@ -265,7 +251,7 @@ func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int
 	}
 	token, err := tx.LockRefreshToken(ctx, digest)
 	if errors.Is(err, ErrRefreshTokenNotFound) {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, missingToken)
+		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, "token not found")
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
 	if err != nil {
@@ -280,7 +266,7 @@ func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int
 		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
-	if reason := token.inactiveReason(now); reason != empty {
+	if reason := token.inactiveReason(now); reason != "" {
 		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, reason)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
@@ -296,7 +282,7 @@ func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int
 }
 
 func (s *Service) Logout(ctx context.Context, refreshToken string) error {
-	if refreshToken == empty {
+	if refreshToken == "" {
 		return nil
 	}
 	digest := hashOpaqueToken(s.config.TokenHashKey, refreshToken)
@@ -307,7 +293,7 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 		return err
 	})
 	if err == nil && changed {
-		s.config.Logger.InfoContext(ctx, loggedOut)
+		s.config.Logger.InfoContext(ctx, "logged out")
 	}
 	return err
 }
@@ -338,7 +324,7 @@ func (s *Service) RevokeAll(ctx context.Context, userID int64) error {
 		return err
 	})
 	if err == nil && found {
-		s.config.Logger.InfoContext(ctx, revokedAll, userKey, userID)
+		s.config.Logger.InfoContext(ctx, "revoked sessions", userKey, userID)
 	}
 	return err
 }

@@ -14,31 +14,15 @@ import (
 const (
 	maxTokenBytes      = 4096
 	minimumSecretBytes = 32
-	subjectBase        = 10
-	subjectBits        = 64
-	empty              = ""
 	minimumLifetime    = time.Second
-	shortSecret        = "access token secret must contain at least 32 bytes"
-	missingIssuer      = "access token issuer is required"
-	missingAudience    = "access token audience is required"
-	invalidLifetime    = "access token lifetime must be at least one second"
-	invalidToken       = "invalid access token"
-	tokenTooLarge      = "access token exceeds size limit"
 	reasonFormat       = "%w: %s"
 	algorithm          = "alg"
-	expired            = "expired"
-	notYetValid        = "not yet valid"
-	badSignature       = "bad signature"
-	wrongAlgorithm     = "wrong algorithm"
 	wrongIssuer        = "wrong issuer"
 	wrongAudience      = "wrong audience"
-	missingExpiry      = "missing expiry"
-	missingVersion     = "missing cv"
-	badSubject         = "bad sub"
 	malformed          = "malformed"
 )
 
-var ErrInvalid = errors.New(invalidToken)
+var ErrInvalid = errors.New("invalid access token")
 
 type Config struct {
 	Secret   []byte
@@ -66,13 +50,13 @@ type accessClaims struct {
 func NewIssuer(config Config) (*Issuer, error) {
 	switch {
 	case len(config.Secret) < minimumSecretBytes:
-		return nil, errors.New(shortSecret)
-	case config.Issuer == empty:
-		return nil, errors.New(missingIssuer)
-	case config.Audience == empty:
-		return nil, errors.New(missingAudience)
+		return nil, errors.New("access token secret must contain at least 32 bytes")
+	case config.Issuer == "":
+		return nil, errors.New("access token issuer is required")
+	case config.Audience == "":
+		return nil, errors.New("access token audience is required")
 	case config.Lifetime < minimumLifetime:
-		return nil, errors.New(invalidLifetime)
+		return nil, errors.New("access token lifetime must be at least one second")
 	}
 
 	config.Secret = bytes.Clone(config.Secret)
@@ -94,7 +78,7 @@ func (i *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
 	claims := accessClaims{
 		Issuer:            i.config.Issuer,
 		Audience:          jwt.ClaimStrings{i.config.Audience},
-		Subject:           strconv.FormatInt(userID, subjectBase),
+		Subject:           strconv.FormatInt(userID, 10),
 		ID:                uuid.NewV4().String(),
 		IssuedAt:          jwt.NewNumericDate(now),
 		ExpiresAt:         jwt.NewNumericDate(now.Add(i.config.Lifetime)),
@@ -102,10 +86,10 @@ func (i *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.config.Secret)
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 	if len(token) > maxTokenBytes {
-		return empty, errors.New(tokenTooLarge)
+		return "", errors.New("access token exceeds size limit")
 	}
 	return token, nil
 }
@@ -123,11 +107,11 @@ func (i *Issuer) Parse(token string) (Claims, error) {
 		return invalid(malformed)
 	}
 	if claims.CredentialVersion == nil {
-		return invalid(missingVersion)
+		return invalid("missing cv")
 	}
-	userID, err := strconv.ParseInt(claims.Subject, subjectBase, subjectBits)
+	userID, err := strconv.ParseInt(claims.Subject, 10, 64)
 	if err != nil {
-		return invalid(badSubject)
+		return invalid("bad sub")
 	}
 	return Claims{UserID: userID, CredentialVersion: *claims.CredentialVersion}, nil
 }
@@ -143,14 +127,14 @@ func invalid(reason string) (Claims, error) {
 func reason(err error, token *jwt.Token, claims *accessClaims) string {
 	switch {
 	case errors.Is(err, jwt.ErrTokenExpired):
-		return expired
+		return "expired"
 	case errors.Is(err, jwt.ErrTokenNotValidYet):
-		return notYetValid
+		return "not yet valid"
 	case errors.Is(err, jwt.ErrTokenSignatureInvalid):
 		if token != nil && token.Header[algorithm] != jwt.SigningMethodHS256.Alg() {
-			return wrongAlgorithm
+			return "wrong algorithm"
 		}
-		return badSignature
+		return "bad signature"
 	case errors.Is(err, jwt.ErrTokenInvalidIssuer):
 		return wrongIssuer
 	case errors.Is(err, jwt.ErrTokenInvalidAudience):
@@ -164,9 +148,9 @@ func reason(err error, token *jwt.Token, claims *accessClaims) string {
 
 func missingClaim(claims *accessClaims) string {
 	if claims.ExpiresAt == nil {
-		return missingExpiry
+		return "missing expiry"
 	}
-	if claims.Issuer == empty {
+	if claims.Issuer == "" {
 		return wrongIssuer
 	}
 	return wrongAudience

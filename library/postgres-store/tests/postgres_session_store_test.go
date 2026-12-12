@@ -50,15 +50,13 @@ ORDER BY refresh_token_id;`
 	testTimeout     = 10 * time.Second
 	version         = 7
 	domain          = "@example.test"
-	epoch           = 1800000000
-	micros          = 123000
 	holdUser        = "SELECT user_id FROM app_user WHERE user_id = $1 FOR UPDATE"
 	waiting         = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
 	offset          = "ALTER TABLE refresh_token ALTER COLUMN refresh_token_id RESTART WITH 101"
 )
 
 var (
-	issued = time.Unix(epoch, micros).UTC()
+	issued = time.Unix(1800000000, 123000).UTC()
 	at     = issued.Add(time.Minute)
 	later  = at.Add(time.Minute)
 )

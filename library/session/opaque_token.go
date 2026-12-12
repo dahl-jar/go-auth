@@ -14,7 +14,7 @@ const refreshTokenBytes = 32
 func newOpaqueToken() (string, error) {
 	var raw [refreshTokenBytes]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return empty, fmt.Errorf("read refresh token bytes: %w", err)
+		return "", fmt.Errorf("read refresh token bytes: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }

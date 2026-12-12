@@ -37,23 +37,12 @@ const (
 	phcFormat        = "$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s"
 	phcFields        = 6
 	phcLimit         = 113
-	phcSeparator     = "$"
 	algorithm        = "argon2id"
 	version          = "v=19"
 	bcryptA          = "$2a$"
 	bcryptB          = "$2b$"
 	bcryptY          = "$2y$"
 	bcryptOriginal   = "$2$"
-	empty            = ""
-	decimal          = 10
-	costBits         = 32
-	threadBits       = 8
-	separator        = ","
-	memoryLabel      = "m="
-	timeLabel        = "t="
-	threadsLabel     = "p="
-	leadingZero      = "0"
-	equal            = 1
 )
 
 var (
@@ -114,7 +103,7 @@ func NewHasher(config Config) (*Hasher, error) {
 		},
 		slots: make(chan struct{}, config.MaxConcurrentHashes),
 	}
-	dummy, err := h.Hash(context.Background(), empty)
+	dummy, err := h.Hash(context.Background(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +153,7 @@ func (h *Hasher) release() {
 
 func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 	if err := h.acquire(ctx); err != nil {
-		return empty, err
+		return "", err
 	}
 	defer h.release()
 	if !h.config.WriteBcrypt {
@@ -172,14 +161,14 @@ func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 	}
 	input, err := bcryptInput(password)
 	if err != nil {
-		return empty, err
+		return "", err
 	}
 	if h.config.OnHashStart != nil {
 		h.config.OnHashStart()
 	}
 	stored, err := bcrypt.GenerateFromPassword(input, bcryptCost)
 	if err != nil {
-		return empty, fmt.Errorf("password: generate bcrypt hash: %w", err)
+		return "", fmt.Errorf("password: generate bcrypt hash: %w", err)
 	}
 	return string(stored), nil
 }
@@ -259,7 +248,7 @@ func (p argonParams) derive(password string, salt []byte) []byte {
 func (p argonParams) encode(password string, onHashStart func()) (string, error) {
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
-		return empty, fmt.Errorf("password: read password salt: %w", err)
+		return "", fmt.Errorf("password: read password salt: %w", err)
 	}
 	if onHashStart != nil {
 		onHashStart()
@@ -277,7 +266,7 @@ func (h *Hasher) verifyArgon(password, hash string) (Match, error) {
 		h.config.OnHashStart()
 	}
 	derived := params.derive(password, salt)
-	matches := subtle.ConstantTimeCompare(derived, key) == equal
+	matches := subtle.ConstantTimeCompare(derived, key) == 1
 	return Match{Matches: matches, NeedsRehash: matches && !h.config.WriteBcrypt && params != h.config.params()}, nil
 }
 
@@ -297,8 +286,8 @@ func decodePHC(hash string, ceiling argonParams) (argonParams, []byte, []byte, e
 	if len(hash) > phcLimit {
 		return argonParams{}, nil, nil, ErrHashMalformed
 	}
-	fields := strings.Split(hash, phcSeparator)
-	if len(fields) != phcFields || fields[startIndex] != empty || fields[algorithmIndex] != algorithm || fields[versionIndex] != version {
+	fields := strings.Split(hash, "$")
+	if len(fields) != phcFields || fields[startIndex] != "" || fields[algorithmIndex] != algorithm || fields[versionIndex] != version {
 		return argonParams{}, nil, nil, ErrHashMalformed
 	}
 	params, err := parseParams(fields[paramsIndex])
@@ -323,19 +312,19 @@ func parseParams(field string) (argonParams, error) {
 		threadsIndex
 		count
 	)
-	fields := strings.Split(field, separator)
+	fields := strings.Split(field, ",")
 	if len(fields) != count {
 		return argonParams{}, ErrHashMalformed
 	}
-	memory, err := parseCost(fields[memoryIndex], memoryLabel, costBits)
+	memory, err := parseCost(fields[memoryIndex], "m=", 32)
 	if err != nil || memory > math.MaxUint32 {
 		return argonParams{}, ErrHashMalformed
 	}
-	iterations, err := parseCost(fields[timeIndex], timeLabel, costBits)
+	iterations, err := parseCost(fields[timeIndex], "t=", 32)
 	if err != nil || iterations > math.MaxUint32 {
 		return argonParams{}, ErrHashMalformed
 	}
-	threads, err := parseCost(fields[threadsIndex], threadsLabel, threadBits)
+	threads, err := parseCost(fields[threadsIndex], "p=", 8)
 	if err != nil || threads > math.MaxUint8 {
 		return argonParams{}, ErrHashMalformed
 	}
@@ -348,10 +337,10 @@ func parseParams(field string) (argonParams, error) {
 
 func parseCost(field, label string, width int) (uint64, error) {
 	digits, ok := strings.CutPrefix(field, label)
-	if !ok || strings.HasPrefix(digits, leadingZero) {
+	if !ok || strings.HasPrefix(digits, "0") {
 		return 0, ErrHashMalformed
 	}
-	return strconv.ParseUint(digits, decimal, width)
+	return strconv.ParseUint(digits, 10, width)
 }
 
 func decodeField(field string, size int) ([]byte, error) {

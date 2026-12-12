@@ -40,19 +40,14 @@ const (
 	accent          = "é"
 	accentCount     = 36
 	suffix          = "x"
-	empty           = ""
-	separator       = "$"
-	singleSlot      = 1
 	twoSlots        = 2
 	defaultCapacity = 0
-	invalidCapacity = -1
 )
 
 var fastConfig = password.Config{Argon2MemoryKiB: fastMemory, Argon2Time: fastTime, Argon2Threads: fastThreads}
 
 func phrase() string {
-	const first, second = "green", "field"
-	return strings.Join([]string{first, second}, empty)
+	return strings.Join([]string{"green", "field"}, "")
 }
 
 func newHasher(t *testing.T, config password.Config) *password.Hasher {
@@ -87,7 +82,7 @@ func salt(t *testing.T, stored, input string) []byte {
 	if !ok {
 		t.Fatalf("missing header %q", defaultHeader)
 	}
-	left, right, ok := strings.Cut(tail, separator)
+	left, right, ok := strings.Cut(tail, "$")
 	if !ok {
 		t.Fatal("missing key")
 	}
@@ -157,8 +152,7 @@ func TestShouldVerifySpringPasswords(t *testing.T) {
 	upgrade := fastConfig
 	upgrade.UpgradeBcrypt = true
 	keep, replace := newHasher(t, fastConfig), newHasher(t, upgrade)
-	const minorB, minorY, original = "$2b$", "$2y$", "$2$"
-	for _, prefix := range []string{springPrefix, minorB, minorY, original} {
+	for _, prefix := range []string{springPrefix, "$2b$", "$2y$", "$2$"} {
 		t.Run("should verify "+prefix, func(t *testing.T) {
 			t.Parallel()
 			stored := prefix + strings.TrimPrefix(string(raw), springPrefix)
@@ -195,8 +189,8 @@ func TestShouldRejectLongBcryptPasswords(t *testing.T) {
 	prefix := strings.Repeat(accent, accentCount)
 	input := prefix + suffix
 	got, err := h.Hash(t.Context(), input)
-	if got != empty || !errors.Is(err, password.ErrTooLong) {
-		t.Errorf("oversized bcrypt write: empty = %t, error = %v", got == empty, err)
+	if got != "" || !errors.Is(err, password.ErrTooLong) {
+		t.Errorf("oversized bcrypt write: empty = %t, error = %v", got == "", err)
 	}
 	verify(t, h, input, hash(t, h, prefix), password.Match{}, nil)
 	verify(t, h, input, springPrefix, password.Match{}, password.ErrHashMalformed)
@@ -208,7 +202,7 @@ func TestShouldRejectLongBcryptPasswords(t *testing.T) {
 func TestShouldRejectInvalidSettings(t *testing.T) {
 	t.Parallel()
 	slots, memory, flags := fastConfig, fastConfig, fastConfig
-	slots.MaxConcurrentHashes = invalidCapacity
+	slots.MaxConcurrentHashes = -1
 	memory.Argon2MemoryKiB = boundaryMemory - 1
 	memory.Argon2Threads = defaultThreads
 	flags.WriteBcrypt, flags.UpgradeBcrypt = true, true
@@ -283,17 +277,15 @@ func TestShouldRefuseMalformedHashes(t *testing.T) {
 	t.Run("should reject an invalid bcrypt checksum", func(t *testing.T) {
 		rejectBcrypt(t, input, encoded[:len(encoded)-1]+invalid)
 	})
-	const version, oldVersion = "v=19", "v=16"
-	const badBits = "B"
 	const saltIndex, keyIndex = 4, 5
-	fields := strings.Split(stored, separator)
+	fields := strings.Split(stored, "$")
 	raw, key := fields[saltIndex], fields[keyIndex]
 	params := func(value string) string { return strings.Replace(stored, fastParams, value, 1) }
 	for _, tc := range []struct{ name, stored string }{
 		{"should reject unknown algorithm", input},
 		{"should reject short bcrypt", springPrefix},
-		{"should reject extra field", stored + separator},
-		{"should reject old version", strings.Replace(stored, version, oldVersion, 1)},
+		{"should reject extra field", stored + "$"},
+		{"should reject old version", strings.Replace(stored, "v=19", "v=16", 1)},
 		{"should reject swapped labels", params("t=1,m=64,p=1")},
 		{"should reject repeated labels", params("m=64,t=1,t=1")},
 		{"should reject signed memory", params("m=+64,t=1,p=1")},
@@ -301,7 +293,7 @@ func TestShouldRefuseMalformedHashes(t *testing.T) {
 		{"should reject memory overflow", params("m=4294967296,t=1,p=1")},
 		{"should reject thread overflow", params("m=64,t=1,p=256")},
 		{"should reject insufficient memory", params("m=7,t=1,p=1")},
-		{"should reject noncanonical key", stored[:len(stored)-1] + badBits},
+		{"should reject noncanonical key", stored[:len(stored)-1] + "B"},
 		{"should reject short salt", strings.Replace(stored, raw, raw[:len(raw)-2], 1)},
 		{"should reject short key", strings.TrimSuffix(stored, key) + key[:len(key)-1]},
 	} {
@@ -328,9 +320,8 @@ func TestShouldRejectExcessiveStoredCosts(t *testing.T) {
 		})
 	}
 	t.Run("should accept bcrypt through its cost ceiling", func(t *testing.T) {
-		const allowed, excessive = "$2a$14$", "$2a$15$"
 		encoded := bcryptHash(t, input)
-		rejectBcrypt(t, input, strings.ReplaceAll(encoded, allowed, excessive))
+		rejectBcrypt(t, input, strings.ReplaceAll(encoded, "$2a$14$", "$2a$15$"))
 		verify(t, h, input, encoded, password.Match{Matches: true}, nil)
 	})
 	const memoryCeiling, threadCeiling = 131072, 8
@@ -354,9 +345,8 @@ func TestShouldRejectExcessiveStoredCosts(t *testing.T) {
 	config.Argon2Time = extendedTime
 	extended := newHasher(t, config)
 	own := hash(t, extended, input)
-	const allowed, excessive = "t=7", "t=8"
 	verify(t, extended, input, own, password.Match{Matches: true}, nil)
-	verify(t, extended, input, strings.Replace(own, allowed, excessive, 1), password.Match{}, password.ErrHashMalformed)
+	verify(t, extended, input, strings.Replace(own, "t=7", "t=8", 1), password.Match{}, password.ErrHashMalformed)
 }
 
 func TestShouldCompareAbsentUsers(t *testing.T) {
@@ -374,7 +364,7 @@ func TestShouldCompareAbsentUsers(t *testing.T) {
 			config.WriteBcrypt = tc.bcrypt
 			config.OnHashStart = func() { starts++ }
 			h := newHasher(t, config)
-			for _, input := range []string{phrase(), empty} {
+			for _, input := range []string{phrase(), ""} {
 				before := starts
 				if err := h.VerifyAbsentUser(t.Context(), input); err != nil || starts != before+1 {
 					t.Errorf("absent user starts = %d, error = %v", starts-before, err)
@@ -479,7 +469,7 @@ func TestShouldRespectHashCapacity(t *testing.T) {
 		name            string
 		capacity, slots int
 	}{
-		{"should default to one slot", defaultCapacity, singleSlot}, {"should allow two slots", twoSlots, twoSlots},
+		{"should default to one slot", defaultCapacity, 1}, {"should allow two slots", twoSlots, twoSlots},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -523,8 +513,8 @@ func TestShouldRejectCanceledHashRequests(t *testing.T) {
 	cancel()
 	starts = 0
 	for range attempts {
-		if got, err := h.Hash(ctx, input); got != empty || !errors.Is(err, context.Canceled) {
-			t.Errorf("canceled Hash: empty = %t, error = %v", got == empty, err)
+		if got, err := h.Hash(ctx, input); got != "" || !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled Hash: empty = %t, error = %v", got == "", err)
 		}
 		if got, err := h.Verify(ctx, input, stored); got != (password.Match{}) || !errors.Is(err, context.Canceled) {
 			t.Errorf("canceled Verify = %+v, %v", got, err)

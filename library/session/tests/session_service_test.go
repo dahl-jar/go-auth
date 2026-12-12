@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	epoch             = 1800000000
 	day               = 24 * time.Hour
 	month             = 30 * day
 	ordinary          = false
@@ -34,7 +33,6 @@ const (
 	iterations        = 1
 	lanes             = 1
 	workers           = 2
-	empty             = ""
 	space             = " "
 	info              = "INFO"
 	warn              = "WARN"
@@ -70,9 +68,7 @@ type row struct {
 
 const (
 	loginMessage   = "logged in"
-	rotateMessage  = "rotated refresh token"
 	logoutMessage  = "logged out"
-	revokeMessage  = "revoked sessions"
 	loginWarning   = "refused login"
 	refreshWarning = "refused refresh"
 )
@@ -112,7 +108,7 @@ func key(t *testing.T) []byte {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{pool: postgresstoretest.NewPool(t), now: time.Unix(epoch, 0).UTC()}
+	f := &fixture{pool: postgresstoretest.NewPool(t), now: time.Unix(1800000000, 0).UTC()}
 	now := func() time.Time { return f.now }
 	issuer, err := accesstoken.NewIssuer(accesstoken.Config{Secret: key(t), Issuer: rand.Text(), Audience: rand.Text(), Lifetime: time.Hour, Now: now})
 	check(t, err)
@@ -169,7 +165,7 @@ func (f *fixture) login(t *testing.T, persistent bool) session.Grant {
 	input.Remember = persistent
 	g, err := f.service.Login(t.Context(), input)
 	check(t, err)
-	if g.UserID != f.id || g.RefreshToken == empty || g.AccessToken == empty {
+	if g.UserID != f.id || g.RefreshToken == "" || g.AccessToken == "" {
 		t.Fatal("incomplete grant")
 	}
 	return g
@@ -268,7 +264,7 @@ func (f *fixture) event(t *testing.T, level, message, reason string, id int64, s
 		t.Error("incorrect logged user_id")
 	}
 	for _, secret := range secrets {
-		if secret != empty && strings.Contains(f.logs.String(), secret) {
+		if secret != "" && strings.Contains(f.logs.String(), secret) {
 			t.Error("sensitive log field")
 		}
 	}
@@ -289,7 +285,6 @@ func (r row) matches(g session.Grant, issued, expires time.Time, persistent bool
 
 func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 	f := setup(t)
-	const short = "session: token hash key requires 32 bytes or more"
 	const tooBrief = time.Second - time.Nanosecond
 	for _, tc := range []struct {
 		name   string
@@ -299,7 +294,7 @@ func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 		{"should require store", func(c *session.Config) { c.Store = nil }, "session: missing session store"},
 		{"should require hasher", func(c *session.Config) { c.Passwords = nil }, "session: missing password hasher"},
 		{"should require issuer", func(c *session.Config) { c.AccessTokens = nil }, "session: missing access tokens"},
-		{"should reject short key", func(c *session.Config) { c.TokenHashKey = c.TokenHashKey[:keySize-1] }, short},
+		{"should reject short key", func(c *session.Config) { c.TokenHashKey = c.TokenHashKey[:keySize-1] }, "session: token hash key requires 32 bytes or more"},
 		{"should reject negative remembered lifetime", func(c *session.Config) { c.RememberedLifetime = -time.Second }, "session: negative remembered lifetime"},
 		{"should reject negative lifetime", func(c *session.Config) { c.SessionLifetime = -time.Second }, "session: negative session lifetime"},
 		{"should reject short session lifetime", func(c *session.Config) { c.SessionLifetime = tooBrief }, "session: session lifetime requires at least one second"},
@@ -332,7 +327,7 @@ func TestShouldUseDefaults(t *testing.T) {
 	if g.RefreshExpiresAt.Before(before.Add(day)) || g.RefreshExpiresAt.After(after.Add(day)) {
 		t.Errorf("refresh deadline = %v, want between %v and %v", g.RefreshExpiresAt, before.Add(day), after.Add(day))
 	}
-	f.event(t, info, loginMessage, empty, f.id)
+	f.event(t, info, loginMessage, "", f.id)
 }
 
 func TestShouldIssueVerifiedSessions(t *testing.T) {
@@ -353,8 +348,7 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 				f.input.Identifier = f.user.Email
 			}
 			f.input.Identifier = space + strings.ToUpper(f.input.Identifier) + space
-			const verify = 1
-			g := f.probeLogin(t, tc.persistent, verify)
+			g := f.probeLogin(t, tc.persistent, 1)
 			f.claims(t, g, f.user.CredentialVersion)
 			r := f.rows(t, 1)[0]
 			if !r.active() || !r.matches(g, f.now, f.now.Add(tc.want), tc.persistent, f.config.TokenHashKey) {
@@ -549,9 +543,9 @@ func TestShouldRejectInactiveRefreshTokens(t *testing.T) {
 func TestShouldRejectEmptyRefreshWithoutStorage(t *testing.T) {
 	f := setup(t)
 	f.pool.Close()
-	f.invalid(t, empty)
+	f.invalid(t, "")
 	f.event(t, warn, refreshWarning, "empty token", 0)
-	check(t, f.service.Logout(t.Context(), empty))
+	check(t, f.service.Logout(t.Context(), ""))
 	f.silent(t)
 }
 
@@ -706,16 +700,16 @@ func TestShouldLogSessionEvents(t *testing.T) {
 	f.loginWarnings(t)
 	g := f.login(t, ordinary)
 	secrets := []string{f.user.Username, f.input.Password, g.AccessToken, g.RefreshToken, digest(f.config.TokenHashKey, g.RefreshToken)}
-	f.event(t, info, loginMessage, empty, f.id, secrets...)
+	f.event(t, info, loginMessage, "", f.id, secrets...)
 	next := f.rotate(t, g)
 	secrets = append(secrets, next.AccessToken, next.RefreshToken, digest(f.config.TokenHashKey, next.RefreshToken))
-	f.event(t, info, rotateMessage, empty, f.id, secrets...)
+	f.event(t, info, "rotated refresh token", "", f.id, secrets...)
 	f.invalid(t, g.RefreshToken)
 	f.event(t, warn, refreshWarning, "token replay", f.id, secrets...)
 	f.invalid(t, next.RefreshToken)
 	f.event(t, warn, refreshWarning, "token revoked", f.id, secrets...)
 	check(t, f.service.RevokeAll(t.Context(), f.id))
-	f.event(t, info, revokeMessage, empty, f.id, secrets...)
+	f.event(t, info, "revoked sessions", "", f.id, secrets...)
 	fresh := f.login(t, ordinary)
 	f.logs.Reset()
 	f.now = fresh.RefreshExpiresAt
@@ -725,7 +719,7 @@ func TestShouldLogSessionEvents(t *testing.T) {
 	f.exec(t, softDelete, f.id)
 	f.invalid(t, fresh.RefreshToken)
 	f.event(t, warn, refreshWarning, "owner not found", 0, secrets...)
-	f.invalid(t, empty)
+	f.invalid(t, "")
 	f.event(t, warn, refreshWarning, "empty token", 0, secrets...)
 }
 
@@ -737,7 +731,7 @@ func TestShouldLogoutOneSession(t *testing.T) {
 		f.login(t, remember)
 		f.logs.Reset()
 		check(t, f.service.Logout(t.Context(), first.RefreshToken))
-		f.event(t, info, logoutMessage, empty, 0, first.RefreshToken, next.RefreshToken)
+		f.event(t, info, logoutMessage, "", 0, first.RefreshToken, next.RefreshToken)
 		f.invalid(t, next.RefreshToken)
 		rows := f.rows(t, 3)
 		if !rows[1].revokedAt(f.now) || !rows[2].active() {
@@ -751,7 +745,7 @@ func TestShouldLogoutOneSession(t *testing.T) {
 	f.logs.Reset()
 	when := f.now
 	check(t, f.service.Logout(t.Context(), old.RefreshToken))
-	f.event(t, info, logoutMessage, empty, 0, old.RefreshToken, digest(f.config.TokenHashKey, old.RefreshToken))
+	f.event(t, info, logoutMessage, "", 0, old.RefreshToken, digest(f.config.TokenHashKey, old.RefreshToken))
 	f.now = f.now.Add(time.Minute)
 	for _, token := range []string{old.RefreshToken, rand.Text()} {
 		check(t, f.service.Logout(t.Context(), token))
@@ -781,9 +775,8 @@ func TestShouldRevokeOwnerSessions(t *testing.T) {
 }
 
 func TestShouldCheckLiveCredentials(t *testing.T) {
-	const missing = ": user not found"
 	for _, tc := range []struct{ name, query, suffix string }{
-		{"should reject a stale credential version", bump, changed}, {"should reject a soft-deleted user", softDelete, missing}, {"should reject a malformed access token", empty, empty},
+		{"should reject a stale credential version", bump, changed}, {"should reject a soft-deleted user", softDelete, ": user not found"}, {"should reject a malformed access token", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := verified(t)
@@ -794,7 +787,7 @@ func TestShouldCheckLiveCredentials(t *testing.T) {
 				t.Error("incorrect live owner")
 			}
 			want := accesstoken.ErrInvalid.Error() + tc.suffix
-			if tc.query == empty {
+			if tc.query == "" {
 				token = rand.Text()
 				_, parseErr := f.config.AccessTokens.Parse(token)
 				want = parseErr.Error()

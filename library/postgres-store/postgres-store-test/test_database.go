@@ -22,11 +22,6 @@ const (
 	databaseURL      = "TEST_DATABASE_URL"
 	passwordVariable = "PGPASSWORD"
 	contenders       = 2
-	driver           = "pgx"
-	shortScheme      = "postgres"
-	longScheme       = "postgresql"
-	slash            = "/"
-	empty            = ""
 	invalidURL       = "invalid TEST_DATABASE_URL"
 	seedUser         = `INSERT INTO app_user (username, email, password_hash, email_verified_at, deleted_at, credential_version)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -56,7 +51,7 @@ func (s schema) Migrate(ctx context.Context, db *sql.DB, _ pgtestdb.Config) erro
 func required(tb testing.TB, key string) string {
 	tb.Helper()
 	value := os.Getenv(key)
-	if value == empty {
+	if value == "" {
 		tb.Fatalf("%s is required", key)
 	}
 	return value
@@ -81,15 +76,15 @@ func configFor(tb testing.TB) pgtestdb.Config {
 	raw := required(tb, databaseURL)
 	password := required(tb, passwordVariable)
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != shortScheme && u.Scheme != longScheme {
+	if err != nil || u.Scheme != "postgres" && u.Scheme != "postgresql" {
 		tb.Fatal(invalidURL)
 	}
 	_, hasPassword := u.User.Password()
-	database := strings.TrimPrefix(u.Path, slash)
-	if !validOptions(u.RawQuery) || hasPassword || u.User.Username() == empty || u.Hostname() == empty || u.Port() == empty || database == empty {
+	database := strings.TrimPrefix(u.Path, "/")
+	if !validOptions(u.RawQuery) || hasPassword || u.User.Username() == "" || u.Hostname() == "" || u.Port() == "" || database == "" {
 		tb.Fatal(invalidURL)
 	}
-	return pgtestdb.Config{DriverName: driver, Host: u.Hostname(), Port: u.Port(), User: u.User.Username(), Password: password, Database: database, Options: u.RawQuery}
+	return pgtestdb.Config{DriverName: "pgx", Host: u.Hostname(), Port: u.Port(), User: u.User.Username(), Password: password, Database: database, Options: u.RawQuery}
 }
 
 func NewPool(tb testing.TB) *pgxpool.Pool {
