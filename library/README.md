@@ -24,7 +24,7 @@ Access tokens need a lifetime of at least 1 second. If a signed token exceeds 40
 
 ## Schema
 
-The store embeds the SQL files in `library/postgres-store/queries/`, with one statement per file. Each unit stores its test statements in SQL files in `tests/mocks/queries/`.
+The store embeds the SQL files in `library/postgres-store/queries/`, with one statement per file. The `postgres-store` and `session` tests store their SQL statements in `library/postgres-store/tests/mocks/queries/` and `library/session/tests/mocks/queries/`, with one statement per file. The `postgres-store-test` helper has its seed statement in `library/postgres-store/postgres-store-test/queries/seed_user.sql`, while `password` and `access-token` have no SQL.
 
 The `refresh_token` table has a `persistent` column and a partial index on non-null values of `replaced_by`. The `replaced_by` foreign key uses `ON DELETE NO ACTION` to keep the link that identifies replay. Delete a rotated token before its successor or delete both in one statement. However, deleting the user deletes the entire chain.
 
