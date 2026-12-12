@@ -379,6 +379,8 @@ func TestShouldHideUnknownUsers(t *testing.T) {
 	}
 	for _, input := range []session.LoginInput{
 		{Identifier: rand.Text(), Password: f.input.Password},
+		{Identifier: f.user.Username + "\x00", Password: f.input.Password},
+		{Identifier: f.user.Username + "\xff", Password: f.input.Password},
 		{Identifier: mocks.Deleted(f.user.PasswordHash).Username, Password: f.input.Password},
 		{Identifier: f.user.Username, Password: rand.Text()},
 		{Identifier: mocks.Unverified(f.user.PasswordHash).Username, Password: rand.Text()},

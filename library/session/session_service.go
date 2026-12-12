@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
 	"github.com/dahl-jar/go-auth/library/password"
@@ -17,6 +18,7 @@ const (
 	defaultSessionLifetime    = 24 * time.Hour
 	defaultRememberedLifetime = 30 * defaultSessionLifetime
 	minTokenHashKeyBytes      = 32
+	nulByte                   = '\x00'
 	empty                     = ""
 	userKey                   = "user_id"
 	reasonKey                 = "reason"
@@ -133,7 +135,11 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
 
 func (s *Service) authenticate(ctx context.Context, input LoginInput) (StoredUser, string, error) {
 	identifier := input.Identifier
-	user, err := s.config.Store.UserByIdentifier(ctx, identifier, strings.ToLower(identifier))
+	var user StoredUser
+	err := ErrUserNotFound
+	if utf8.ValidString(identifier) && !strings.ContainsRune(identifier, nulByte) {
+		user, err = s.config.Store.UserByIdentifier(ctx, identifier, strings.ToLower(identifier))
+	}
 	if errors.Is(err, ErrUserNotFound) {
 		if err := s.config.Passwords.VerifyAbsentUser(ctx, input.Password); err != nil {
 			return StoredUser{}, empty, err
