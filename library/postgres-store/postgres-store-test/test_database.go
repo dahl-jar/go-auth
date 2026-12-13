@@ -26,7 +26,7 @@ const (
 	invalidURL       = "invalid TEST_DATABASE_URL"
 )
 
-//go:embed queries/seed_user.sql
+//go:embed queries/session/seed_user.sql
 var seedUser string
 
 type User struct {
@@ -89,7 +89,17 @@ func configFor(tb testing.TB) pgtestdb.Config {
 
 func NewPool(tb testing.TB) *pgxpool.Pool {
 	tb.Helper()
-	clone := pgtestdb.Custom(tb, configFor(tb), schema(postgresstore.Schema))
+	return newPool(tb, schema(postgresstore.Schema))
+}
+
+func NewEmptyPool(tb testing.TB) *pgxpool.Pool {
+	tb.Helper()
+	return newPool(tb, schema(""))
+}
+
+func newPool(tb testing.TB, script schema) *pgxpool.Pool {
+	tb.Helper()
+	clone := pgtestdb.Custom(tb, configFor(tb), script)
 	cfg, err := pgxpool.ParseConfig(clone.URL())
 	if err != nil {
 		tb.Fatal(invalidURL)

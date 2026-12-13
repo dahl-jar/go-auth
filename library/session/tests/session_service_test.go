@@ -282,6 +282,12 @@ func (r row) matches(g session.Grant, issued, expires time.Time, persistent bool
 
 func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 	f := setup(t)
+	t.Run("should accept a one second remembered lifetime", func(t *testing.T) {
+		c := f.config
+		c.RememberedLifetime = time.Second
+		_, err := session.NewService(c)
+		check(t, err)
+	})
 	const tooBrief = time.Second - time.Nanosecond
 	for _, tc := range []struct {
 		name   string

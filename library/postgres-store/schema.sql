@@ -5,7 +5,9 @@ CREATE TABLE app_user (
     password_hash VARCHAR(255) NOT NULL,
     email_verified_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
-    credential_version INTEGER NOT NULL DEFAULT 0
+    credential_version INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    signup_notice_sent_at TIMESTAMPTZ
 );
 
 CREATE UNIQUE INDEX idx_app_user_username_lower ON app_user (lower(username));
@@ -29,3 +31,33 @@ CREATE TABLE refresh_token (
 CREATE INDEX idx_refresh_token_user_active ON refresh_token (user_id)
     WHERE revoked_at IS NULL;
 CREATE INDEX idx_refresh_token_replaced_by ON refresh_token (replaced_by) WHERE replaced_by IS NOT NULL;
+
+CREATE TABLE outbox (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind TEXT NOT NULL,
+    recipient TEXT NOT NULL,
+    sealed_token BYTEA,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempt_count BIGINT NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    CONSTRAINT chk_outbox_kind CHECK (kind <> ''),
+    CONSTRAINT chk_outbox_recipient CHECK (recipient <> ''),
+    CONSTRAINT chk_outbox_sealed_token CHECK (sealed_token IS NULL OR octet_length(sealed_token) > 0)
+);
+CREATE INDEX idx_outbox_due ON outbox (next_attempt_at, id);
+CREATE INDEX idx_outbox_recipient_kind ON outbox (recipient, kind);
+
+CREATE TABLE verification_token (
+    token_hash TEXT PRIMARY KEY,
+    email VARCHAR(255) NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT chk_verification_token_expires_after_issued CHECK (expires_at > issued_at),
+    CONSTRAINT chk_verification_token_attempts CHECK (attempts >= 0)
+);
+
+CREATE INDEX idx_verification_token_email_issued ON verification_token (email, issued_at);
+CREATE INDEX idx_verification_token_expires ON verification_token (expires_at, token_hash);
+CREATE INDEX idx_refresh_token_user ON refresh_token (user_id);

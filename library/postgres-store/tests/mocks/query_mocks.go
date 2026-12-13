@@ -15,35 +15,35 @@ const (
 	ForeignKey      = "23503"
 )
 
-//go:embed queries/seed_token.sql
+//go:embed queries/session/seed_token.sql
 var SeedToken string
 
-//go:embed queries/probe_user.sql
+//go:embed queries/session/probe_user.sql
 var ProbeUser string
 
-//go:embed queries/probe_token.sql
+//go:embed queries/session/probe_token.sql
 var ProbeToken string
 
-//go:embed queries/read_user.sql
+//go:embed queries/session/read_user.sql
 var ReadUser string
 
-//go:embed queries/read_tokens.sql
+//go:embed queries/session/read_tokens.sql
 var ReadTokens string
 
-//go:embed queries/hold_user.sql
+//go:embed queries/session/hold_user.sql
 var HoldUser string
 
-//go:embed queries/waiting.sql
+//go:embed queries/session/waiting.sql
 var Waiting string
 
-//go:embed queries/offset.sql
+//go:embed queries/session/offset.sql
 var Offset string
 
-//go:embed queries/delete_next.sql
+//go:embed queries/session/delete_next.sql
 var DeleteNext string
 
-//go:embed queries/delete_both.sql
+//go:embed queries/session/delete_both.sql
 var DeleteBoth string
 
-//go:embed queries/delete_owner.sql
+//go:embed queries/session/delete_owner.sql
 var DeleteOwner string

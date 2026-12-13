@@ -1,0 +1,1 @@
+SELECT id FROM outbox WHERE id = $1 FOR UPDATE;

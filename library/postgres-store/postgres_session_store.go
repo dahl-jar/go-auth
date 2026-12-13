@@ -25,40 +25,40 @@ type (
 	sessionTx    struct{ tx pgx.Tx }
 )
 
-//go:embed queries/read_credential_version.sql
+//go:embed queries/session/read_credential_version.sql
 var readCredentialVersion string
 
-//go:embed queries/read_user.sql
+//go:embed queries/session/read_user.sql
 var readUser string
 
-//go:embed queries/lock_user.sql
+//go:embed queries/session/lock_user.sql
 var lockUser string
 
-//go:embed queries/lock_owner.sql
+//go:embed queries/session/lock_owner.sql
 var lockOwner string
 
-//go:embed queries/lock_refresh_token.sql
+//go:embed queries/session/lock_refresh_token.sql
 var lockRefreshToken string
 
-//go:embed queries/insert_refresh_token.sql
+//go:embed queries/session/insert_refresh_token.sql
 var insertRefreshToken string
 
-//go:embed queries/mark_refresh_token_rotated.sql
+//go:embed queries/session/mark_refresh_token_rotated.sql
 var markRefreshTokenRotated string
 
-//go:embed queries/revoke_session_chain.sql
+//go:embed queries/session/revoke_session_chain.sql
 var revokeSessionChain string
 
-//go:embed queries/lock_user_by_id.sql
+//go:embed queries/session/lock_user_by_id.sql
 var lockUserByID string
 
-//go:embed queries/raise_credential_version.sql
+//go:embed queries/session/raise_credential_version.sql
 var raiseCredentialVersion string
 
-//go:embed queries/revoke_user_refresh_tokens.sql
+//go:embed queries/session/revoke_user_refresh_tokens.sql
 var revokeUserRefreshTokens string
 
-//go:embed queries/replace_password_hash.sql
+//go:embed queries/session/replace_password_hash.sql
 var replacePasswordHash string
 
 func New(pool *pgxpool.Pool) *SessionStore { return &SessionStore{pool: pool} }
