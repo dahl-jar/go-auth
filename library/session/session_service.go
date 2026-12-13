@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/password"
 )
 
@@ -18,7 +18,6 @@ const (
 	defaultSessionLifetime    = 24 * time.Hour
 	defaultRememberedLifetime = 30 * defaultSessionLifetime
 	minLifetime               = time.Second
-	minTokenHashKeyBytes      = 32
 	userKey                   = "user_id"
 	reasonKey                 = "reason"
 	loginRefused              = "refused login"
@@ -52,7 +51,10 @@ type Grant struct {
 	Persistent       bool
 }
 
-type Service struct{ config Config }
+type Service struct {
+	config Config
+	tokens *opaquetoken.Hasher
+}
 
 func (c Config) validate() error {
 	switch {
@@ -62,8 +64,8 @@ func (c Config) validate() error {
 		return errors.New("session: missing password hasher")
 	case c.AccessTokens == nil:
 		return errors.New("session: missing access tokens")
-	case len(c.TokenHashKey) < minTokenHashKeyBytes:
-		return errors.New("session: token hash key requires 32 bytes or more")
+	case len(c.TokenHashKey) < opaquetoken.MinKeyBytes:
+		return fmt.Errorf("session: token hash key requires %d bytes or more", opaquetoken.MinKeyBytes)
 	case c.RememberedLifetime < 0:
 		return errors.New("session: negative remembered lifetime")
 	case c.RememberedLifetime < minLifetime:
@@ -86,14 +88,18 @@ func NewService(config Config) (*Service, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	config.TokenHashKey = bytes.Clone(config.TokenHashKey)
+	tokens, err := opaquetoken.NewHasher(config.TokenHashKey)
+	if err != nil {
+		return nil, err
+	}
+	config.TokenHashKey = nil
 	if config.Now == nil {
 		config.Now = time.Now
 	}
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Service{config: config}, nil
+	return &Service{config: config, tokens: tokens}, nil
 }
 
 func (s *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
@@ -183,11 +189,8 @@ func (s *Service) confirm(ctx context.Context, tx Tx, identifier string, verifie
 }
 
 func (s *Service) grant(ctx context.Context, tx Tx, row NewRefreshToken, version int) (Grant, int64, error) {
-	token, err := newOpaqueToken()
-	if err != nil {
-		return Grant{}, 0, err
-	}
-	row.TokenHash = hashOpaqueToken(s.config.TokenHashKey, token)
+	token := opaquetoken.New()
+	row.TokenHash = s.tokens.Digest(token)
 	id, err := tx.InsertRefreshToken(ctx, row)
 	if err != nil {
 		return Grant{}, 0, err
@@ -204,7 +207,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, erro
 		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
 		return Grant{}, ErrInvalidRefreshToken
 	}
-	digest := hashOpaqueToken(s.config.TokenHashKey, refreshToken)
+	digest := s.tokens.Digest(refreshToken)
 	var result Grant
 	var owner *int64
 	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
@@ -285,7 +288,7 @@ func (s *Service) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
-	digest := hashOpaqueToken(s.config.TokenHashKey, refreshToken)
+	digest := s.tokens.Digest(refreshToken)
 	var changed bool
 	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
 		var err error

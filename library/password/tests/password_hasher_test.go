@@ -48,8 +48,6 @@ const (
 	suffix      = "x"
 )
 
-const defaultCapacity = 0
-
 var fastConfig = password.Config{Argon2MemoryKiB: fastMemory, Argon2Time: fastTime, Argon2Threads: fastThreads}
 
 func phrase() string {
@@ -474,7 +472,7 @@ func TestShouldRespectHashCapacity(t *testing.T) {
 		name            string
 		capacity, slots int
 	}{
-		{"should default to one slot", defaultCapacity, 1}, {"should allow two slots", 2, 2},
+		{"should default to one slot", 0, 1}, {"should allow two slots", 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

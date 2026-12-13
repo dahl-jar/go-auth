@@ -38,6 +38,9 @@ linters:
     rules:
       - path: _test\.go
         linters: [gosec, errcheck]
+      - path: opaque-token/token_sealer\.go
+        linters: [gosec]
+        text: G407
 formatters:
   enable: [gofumpt, goimports]
   settings:

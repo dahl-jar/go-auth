@@ -1,17 +1,29 @@
 <h1 align="center">go-auth</h1>
 
 <p align="center">
-  Go library that hashes passwords, issues access tokens and stores refresh sessions in Postgres.
+  Go library for registration, email verification, passwords, access tokens and refresh sessions.
 </p>
 
-The application calls the `session` package, which calls the other three packages:
+The application uses these packages:
 
 ```mermaid
 flowchart LR
   App[Application] --> Session[session]
+  App --> Signup[registration/signup]
+  App --> Verification[registration/verification]
+  App --> Outbox[outbox]
   Session --> Password[password]
   Session --> Access[access-token]
+  Session --> Opaque[opaque-token]
   Session --> Store[postgres-store]
+  Signup --> Opaque
+  Signup --> Outbox
+  Signup --> Store
+  Verification --> Password
+  Verification --> Opaque
+  Verification --> Store
+  Outbox --> Store
+  Outbox --> Opaque
   Store --> Postgres[(Postgres)]
 ```
 
@@ -21,11 +33,60 @@ Go 1.27 · Argon2id · bcrypt
 
 The `password` package hashes passwords with Argon2id or bcrypt and verifies stored hashes in both formats. Verification reports when a matching hash needs rehashing, runs a dummy check for absent users and limits concurrent hash work.
 
+The default policy accepts 15 to 128 characters and rejects common passwords. A hasher that writes bcrypt refuses a password above 72 bytes with `ErrTooLong`. The common-password list contains entries of 8 or more characters from the UK NCSC list of 100,000 passwords via SecLists.
+Contains public sector information licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+
 ## Access tokens
 
 golang-jwt v5 · HS256
 
 The `access-token` package issues and parses HS256 JWT access tokens with a user ID and credential version. Parsing checks the signature, algorithm, issuer, audience, expiry and size limit of 4096 bytes.
+
+## Registration
+
+Go 1.27 · HMAC-SHA256 · slog
+
+### Register
+
+`Register` takes only an email address. When an address has no account and a link is due, it saves the link digest and the sealed verification mail together. For an existing account, it queues a signup notice when one is due, while deleted accounts receive no mail.
+
+A dashed arrow marks a refusal:
+
+```mermaid
+flowchart LR
+  Register([Register]) --> Address[Validate email]
+  Address -.-> Invalid[ErrInvalidEmail]
+  Address --> Lock[Lock email]
+  Lock --> Free[No account]
+  Free --> Link[Queue link when due]
+  Lock --> Owner[Account exists]
+  Owner --> Notice[Queue notice when due]
+  Lock --> Deleted[Ignore deleted account]
+```
+
+### Verify
+
+`Verify` takes the token, a username and a password. It creates the verified account, then deletes every link and queued verification mail of that address. Each link accepts 10 attempts by default.
+
+Verification follows the link state:
+
+```mermaid
+flowchart LR
+  Verify([Verify]) --> Link[Check token, expiry and attempts]
+  Link -.-> Dead[ErrInvalidToken]
+  Link --> Input[Validate username and password]
+  Input --> Name[Check username availability]
+  Input -.-> Retry[Correct input and retry]
+  Name -.-> Retry
+  Name --> Hash[Hash password]
+  Hash --> Lock[Lock email then link]
+  Lock --> Check[Recheck link and account]
+  Check -.-> Dead
+  Check --> Create[Create verified account]
+  Create -.-> Retry
+  Create -.-> Dead
+  Create --> Clear[Delete links and queued verification mail for this email]
+```
 
 ## Sessions
 
@@ -103,6 +164,6 @@ sequenceDiagram
 
 pgx v5 · Postgres 17
 
-The `postgres-store` package implements the session store and transaction interfaces over a `pgxpool` connection pool. It embeds the `app_user` and `refresh_token` schema and SQL files with one statement per file.
+The `postgres-store` package stores users, sessions, verification tokens and outgoing messages in Postgres.
 
 [Use and test the library](library/README.md).
