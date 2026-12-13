@@ -37,8 +37,8 @@ const (
 const (
 	unavailable    = "publisher unavailable"
 	timedOut       = "publish timeout"
-	cleanupFailure = "delete failed"
-	leaseFailure   = "claim failed"
+	cleanupFailure = "published message not deleted"
+	leaseFailure   = "outbox claim failed"
 	published      = "published message"
 	expired        = "deleted expired message"
 )
@@ -226,7 +226,13 @@ func noticeLine(r row, text string) line {
 }
 
 func warning(r row, text string) line {
-	l := line{levelKey: failureLevel, textKey: "message delivery failed", reasonKey: text}
+	l := operationWarning(r, "message delivery failed")
+	l[reasonKey] = text
+	return l
+}
+
+func operationWarning(r row, text string) line {
+	l := line{levelKey: failureLevel, textKey: text}
 	if r.ID > 0 {
 		l[idKey] = float64(r.ID)
 		l[kindKey] = r.Kind

@@ -7,9 +7,9 @@ type Result struct {
 	Outcome, Reason string
 }
 
-func RunTransaction(ctx context.Context, store Store, work func(Tx) (Result, error)) (Result, error) {
+func RunTransaction(ctx context.Context, run func(ctx context.Context, work func(tx Tx) error) error, work func(tx Tx) (Result, error)) (Result, error) {
 	var r Result
-	err := store.InTransaction(ctx, func(tx Tx) error {
+	err := run(ctx, func(tx Tx) error {
 		var workErr error
 		r, workErr = work(tx)
 		return workErr

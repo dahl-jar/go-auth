@@ -22,10 +22,14 @@ func Verification(now time.Time, sealer *opaquetoken.Sealer) postgresstoretest.O
 	}
 }
 
-type AtExpiry struct{ outbox.Store }
+type AtExpiry struct {
+	outbox.Store
+	Remaining time.Duration
+}
 
 func (s AtExpiry) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Claim, bool, error) {
 	claim, found, err := s.Store.ClaimDue(ctx, hold)
-	claim.Remaining = 0
+	claim.Remaining = s.Remaining
+	time.Sleep(s.Remaining)
 	return claim, found, err
 }

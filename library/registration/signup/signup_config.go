@@ -1,6 +1,7 @@
 package signup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,8 +20,12 @@ const (
 	minDuration           = time.Second
 )
 
+type Store interface {
+	InTransaction(ctx context.Context, work func(tx registration.Tx) error) error
+}
+
 type Config struct {
-	Store                                                    registration.Store
+	Store                                                    Store
 	TokenHashKey                                             []byte
 	TokenSealKeys                                            [][]byte
 	TokenLifetime, LinkCooldown, NoticeCooldown, MinDuration time.Duration
@@ -49,6 +54,9 @@ func (c Config) validate() error {
 		if field.duration < minDuration {
 			return fmt.Errorf("signup: %s requires at least one second", field.name)
 		}
+	}
+	if c.TokenLifetime < c.LinkCooldown {
+		return errors.New("signup: TokenLifetime requires at least LinkCooldown")
 	}
 	if c.MinDuration < minWait {
 		return errors.New("signup: MinDuration requires at least one millisecond")

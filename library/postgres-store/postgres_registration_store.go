@@ -12,6 +12,8 @@ import (
 
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/registration"
+	"github.com/dahl-jar/go-auth/library/registration/signup"
+	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
 const (
@@ -27,7 +29,8 @@ type (
 )
 
 var (
-	_ registration.Store = (*RegistrationStore)(nil)
+	_ signup.Store       = (*RegistrationStore)(nil)
+	_ verification.Store = (*RegistrationStore)(nil)
 	_ registration.Tx    = (*registrationTx)(nil)
 )
 

@@ -22,7 +22,7 @@ var (
 	ErrCommon        = errors.New("password: password is too common")
 )
 
-//go:embed common_passwords.txt
+//go:embed top_passwords.txt
 var passwordList string
 
 type PolicyConfig struct {

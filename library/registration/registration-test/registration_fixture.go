@@ -165,7 +165,7 @@ func (f *Fixture) NewSignup(t *testing.T, store *Store) *signup.Service {
 	t.Helper()
 	c := f.Signup
 	if store != nil {
-		store.Real = c.Store
+		store.transactions = c.Store
 		c.Store = store
 	}
 	s, err := signup.NewService(c)
@@ -177,7 +177,8 @@ func (f *Fixture) NewVerification(t *testing.T, store *Store) *verification.Serv
 	t.Helper()
 	c := f.Verification
 	if store != nil {
-		store.Real = c.Store
+		store.real = c.Store
+		store.transactions = c.Store
 		c.Store = store
 	}
 	s, err := verification.NewService(c)

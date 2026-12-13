@@ -59,6 +59,9 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 	c.TokenSealKeys = [][]byte{f.Signup.TokenSealKeys[0], f.Signup.TokenSealKeys[1][:opaquetoken.SealKeyBytes-1]}
 	reject(c, "opaquetoken: seal key requires exactly 32 bytes")
 	c = f.Signup
+	c.TokenLifetime = time.Second
+	reject(c, "signup: TokenLifetime requires at least LinkCooldown")
+	c = f.Signup
 	for name, field := range map[string]*time.Duration{"TokenLifetime": &c.TokenLifetime, "LinkCooldown": &c.LinkCooldown, "NoticeCooldown": &c.NoticeCooldown, "MinDuration": &c.MinDuration} {
 		floor, unit := time.Second, "second"
 		if field == &c.MinDuration {

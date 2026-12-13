@@ -17,7 +17,6 @@ const (
 	ThirdDigest   = "digest-three"
 	UnknownDigest = "unknown"
 	RawLink       = "raw-link"
-	FreeName      = "freeName"
 )
 
 const (
@@ -30,7 +29,6 @@ const (
 	IntervalCheck             = "chk_verification_token_expires_after_issued"
 	ValueTooLong              = "22001"
 	Advisory                  = "advisory"
-	TransactionID             = "transactionid"
 	registrationInstant       = "2026-01-10T12:00:00.123456Z"
 )
 

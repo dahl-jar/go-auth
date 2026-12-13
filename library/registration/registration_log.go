@@ -5,14 +5,10 @@ import (
 	"log/slog"
 )
 
-const (
-	userKey    = "user_id"
-	reasonKey  = "reason"
-	outcomeKey = "outcome"
-)
+const userKey = "user_id"
 
 func LogAccepted(ctx context.Context, logger *slog.Logger, message string, r Result) {
-	args := []any{outcomeKey, r.Outcome}
+	args := []any{"outcome", r.Outcome}
 	if r.UserID != 0 {
 		args = append(args, userKey, r.UserID)
 	}
@@ -20,7 +16,7 @@ func LogAccepted(ctx context.Context, logger *slog.Logger, message string, r Res
 }
 
 func LogRefused(ctx context.Context, logger *slog.Logger, message, reason string, userID int64, err error) error {
-	args := []any{reasonKey, reason}
+	args := []any{"reason", reason}
 	if userID != 0 {
 		args = append(args, userKey, userID)
 	}

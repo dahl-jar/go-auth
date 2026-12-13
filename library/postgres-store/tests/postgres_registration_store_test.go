@@ -20,6 +20,7 @@ import (
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/registration"
+	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
 const (
@@ -31,7 +32,7 @@ type (
 	registry struct {
 		ctx    context.Context
 		pool   *pgxpool.Pool
-		store  registration.Store
+		store  verification.Store
 		now    time.Time
 		sealer *opaquetoken.Sealer
 	}
@@ -276,7 +277,7 @@ func TestShouldReservePublicNames(t *testing.T) {
 				r.limitWait(t)
 				taken, err := r.store.UsernameTaken(r.ctx, strings.ToUpper(u.name))
 				check(t, err)
-				freeTaken, err := r.store.UsernameTaken(r.ctx, mocks.FreeName)
+				freeTaken, err := r.store.UsernameTaken(r.ctx, "freeName")
 				check(t, err)
 				if !taken || freeTaken {
 					t.Fatal("unexpected username reservation")
@@ -288,7 +289,7 @@ func TestShouldReservePublicNames(t *testing.T) {
 	}
 }
 
-func rejectedCalls(t *testing.T, ctx context.Context, store registration.Store) []error {
+func rejectedCalls(t *testing.T, ctx context.Context, store verification.Store) []error {
 	t.Helper()
 	calls := 0
 	v, markErr := store.MarkAttempt(ctx, mocks.FirstDigest, attemptLimit)
@@ -328,7 +329,7 @@ func TestShouldMapConcurrentClaims(t *testing.T) {
 	u := verifiedAccount()
 	u.name, u.email = mocks.OtherUser, mocks.OtherEmail
 	r.seed(t, a, u)
-	join := r.writer(t, a, mocks.TransactionID, 1, func(ctx context.Context, tx registration.Tx) error {
+	join := r.writer(t, a, "transactionid", 1, func(ctx context.Context, tx registration.Tx) error {
 		if err := missingEmail(ctx, tx, v.email); err != nil {
 			return err
 		}
@@ -772,7 +773,7 @@ func TestShouldRejectMissingWrites(t *testing.T) {
 	requireMissing(t, err)
 }
 
-func interrupted(ctx context.Context, store registration.Store, work func(registration.Tx) error) (panicked any, err error) {
+func interrupted(ctx context.Context, store verification.Store, work func(registration.Tx) error) (panicked any, err error) {
 	defer func() { panicked = recover() }()
 	return nil, store.InTransaction(ctx, work)
 }

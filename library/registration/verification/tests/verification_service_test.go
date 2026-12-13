@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,7 @@ const (
 	invalidName   = "invalid username"
 	badPassword   = "password rejected"
 	missing       = "token not found"
+	unavailable   = "token not found or account exists"
 	tooLong       = "token too long"
 	shortName     = "aa"
 )
@@ -95,6 +97,8 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 		{"should reject a short key", "opaquetoken: key requires 32 bytes or more", func(c *verification.Config) { c.TokenHashKey = c.TokenHashKey[:opaquetoken.MinKeyBytes-1] }},
 		{"should reject a negative batch", "verification: PurgeBatch requires at least one link", func(c *verification.Config) { c.PurgeBatch = -1 }},
 		{"should reject a negative limit", "verification: MaxVerifyAttempts requires at least one attempt", func(c *verification.Config) { c.MaxVerifyAttempts = -1 }},
+		{"should reject a limit without room for exhaustion", "verification: MaxVerifyAttempts exceeds 2147483646", func(c *verification.Config) { c.MaxVerifyAttempts = math.MaxInt32 }},
+		{"should accept the maximum limit", "", func(c *verification.Config) { c.MaxVerifyAttempts = math.MaxInt32 - 1 }},
 		{"should accept minimum settings", "", func(c *verification.Config) { c.PurgeBatch, c.MaxVerifyAttempts = 1, 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +108,7 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 			if tc.want == "" {
 				registrationtest.Must(t, err)
 				if s == nil {
-					t.Fatal("nil service at minima")
+					t.Fatal("nil service for valid settings")
 				}
 			} else if s != nil || err == nil || err.Error() != tc.want {
 				t.Fatalf("service=%t error=%v, want nil and %q", s != nil, err, tc.want)
@@ -444,7 +448,7 @@ func TestShouldRefuseInvalidTokens(t *testing.T) {
 		state, reason string
 		age           time.Duration
 	}{
-		{"unknown", missing, 0}, {"used", missing, 0}, {"at expiry", registrationtest.Expired, registrationtest.Day}, {"past expiry", registrationtest.Expired, registrationtest.Day + time.Microsecond}, {registrationtest.Verified, missing, 0}, {registrationtest.Deleted, missing, 0},
+		{"unknown", unavailable, 0}, {"used", unavailable, 0}, {"at expiry", registrationtest.Expired, registrationtest.Day}, {"past expiry", registrationtest.Expired, registrationtest.Day + time.Microsecond}, {registrationtest.Verified, unavailable, 0}, {registrationtest.Deleted, unavailable, 0},
 	} {
 		for label, taken := range map[string]bool{"invalid credentials": false, "reserved name": true} {
 			t.Run("should reject "+tc.state+" token before "+label, func(t *testing.T) {
@@ -702,7 +706,7 @@ func TestShouldKeepInputsPrivate(t *testing.T) {
 		event := created(t, f, before, f.Input, false)
 		f.Expect(t, registrationtest.Line{registrationtest.LevelKey: registrationtest.Info, registrationtest.MessageKey: message, configKey: redacted, inputKey: redacted}, event)
 	})
-	for _, reason := range []string{missing, tooLong, registrationtest.Expired, invalidName, registrationtest.Taken, badPassword} {
+	for _, reason := range []string{unavailable, tooLong, registrationtest.Expired, invalidName, registrationtest.Taken, badPassword} {
 		t.Run("should hide inputs on "+reason, func(t *testing.T) {
 			f := registrationtest.NewFixture(t)
 			owner := f.Input
@@ -714,7 +718,7 @@ func TestShouldKeepInputsPrivate(t *testing.T) {
 			in.Username = name
 			want := registration.ErrInvalidToken
 			switch reason {
-			case missing:
+			case unavailable:
 				in.Token = rand.Text()
 			case tooLong:
 				in.Token = strings.Repeat("x", maxToken+1)
@@ -922,6 +926,25 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 		defaultLimit = 10
 		exhausted    = "attempts used"
 	)
+	t.Run("should honor the last granted attempt", func(t *testing.T) {
+		f := registrationtest.NewFixture(t)
+		f.Verification.MaxVerifyAttempts = lowerLimit
+		raw := f.Seed(t, f.Input, link)
+		in := registrationtest.CredentialsInput(raw, f.Input)
+		want := f.Read(t)
+		second := f.NewVerification(t, nil)
+		var refused error
+		store := &registrationtest.Store{BeforeTransaction: func(ctx context.Context) error {
+			refused = second.Verify(ctx, in)
+			return nil
+		}}
+		first := f.NewVerification(t, store)
+		err := first.Verify(t.Context(), in)
+		registrationtest.WantError(t, refused, registration.ErrInvalidToken)
+		registrationtest.Must(t, err)
+		event := created(t, f, want, f.Input, false)
+		f.Expect(t, registrationtest.Refused(registrationtest.VerificationBad, exhausted, 0), event)
+	})
 	for _, tc := range []struct {
 		title                string
 		cap, prior           int

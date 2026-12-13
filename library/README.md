@@ -14,9 +14,9 @@ The common-password list includes entries of 8 or more characters from the UK NC
 
 ## Registration
 
-Registration has two services that share one `Store`: `signup` in `registration/signup` and `verification` in `registration/verification`. Give `signup.NewService` the `Store`, a `TokenHashKey` of at least 32 bytes and the `TokenSealKeys` described in Outbox. Give `verification.NewService` the same `Store` and the same `TokenHashKey`, its own `password.Hasher` in `Passwords` and a `Policy`. If the two keys differ, every link returns `ErrInvalidToken`.
+Registration has two services with their own `Store` interfaces over a shared `registration.Tx`, while one `postgresstore.RegistrationStore` satisfies both: `signup` in `registration/signup` and `verification` in `registration/verification`. Give `signup.NewService` the `Store`, a `TokenHashKey` of at least 32 bytes and the `TokenSealKeys` described in Outbox. Give `verification.NewService` the same `Store` and the same `TokenHashKey`, its own `password.Hasher` in `Passwords` and a `Policy`. If the two keys differ, every link returns `ErrInvalidToken`.
 
-On the signup page, ask only for a bare ASCII email address. Call `Register(ctx, email)` on the signup service, which converts the address to lower case. For an address without an account, it queues a verification link. To send another link, call `Register` again after the default `LinkCooldown` of one minute. Each link works until it expires, runs out of attempts or the user creates the account. The default `TokenLifetime` is 24 hours.
+On the signup page, ask only for a bare ASCII email address. Call `Register(ctx, email)` on the signup service, which converts the address to lower case. For an address without an account, it queues a verification link. To send another link, call `Register` again after the default `LinkCooldown` of one minute. Each link works until it expires, runs out of attempts or the user creates the account. The default `TokenLifetime` is 24 hours, and `signup.NewService` returns `signup: TokenLifetime requires at least LinkCooldown` when `TokenLifetime` is below `LinkCooldown`.
 
 For an existing account, `Register` queues a signup notice at most once per `NoticeCooldown`, which defaults to 24 hours. A deleted account receives no mail, while all these outcomes return nil. `MinDuration` defaults to 250 ms. However, slower operations can still reveal timing differences.
 
@@ -24,7 +24,7 @@ On the verification page, ask for a username and password. Pass the token from t
 
 If the username or password fails validation or another account uses the username, correct the input and retry with the same live link. An unknown, expired, exhausted or used link returns `ErrInvalidToken`. A link for an address that already has an account also returns `ErrInvalidToken`.
 
-Each `Verify` call on a live link uses one attempt of that link. `MaxVerifyAttempts` defaults to 10. After the last attempt the link returns `ErrInvalidToken`, and the user requests a new link with `Register`.
+Each `Verify` call on a live link uses one attempt of that link. `MaxVerifyAttempts` defaults to 10, while `verification.NewService` refuses values above 2147483646. After the last attempt the link returns `ErrInvalidToken`, and the user requests a new link with `Register`.
 
 On success, `Verify` creates a verified account and deletes every link and queued verification message for that address. The user can then log in.
 
@@ -48,7 +48,7 @@ To rotate keys:
 
 To roll back step 2, deploy the lists of step 1. Never delete a key while unexpired mail can use it. Expired ciphertext can remain queued until the relay claims and deletes it.
 
-If only one message fails, return an error that wraps `outbox.ErrMessageRejected` from `Publish`. The relay retries that message without counting the failure toward a pause, and it also excludes panics and late nil returns from the pause count. Return a plain error only when the queue is unreachable. A `Publish` call that returns a plain error after `PublishTimeout` counts toward a pause. A publisher that sends mail directly sets its own time limit per recipient below `PublishTimeout` and wraps that failure in `outbox.ErrMessageRejected`.
+If only one message fails, return an error that wraps `outbox.ErrMessageRejected` from `Publish`. The relay retries that message without counting the failure toward a pause, and a panic in `Publish` gets the same handling. A nil return after `PublishTimeout` counts as accepted, meaning the relay deletes the message and sets the pause count to zero. Return a plain error only when the queue is unreachable. A `Publish` call that returns a plain error after `PublishTimeout` counts toward a pause. A publisher that sends mail directly sets its own time limit per recipient below `PublishTimeout` and wraps that failure in `outbox.ErrMessageRejected`.
 
 The relay retries failed deliveries until expiry. Consumers must accept repeats after a crash, hold expiry or failed deletion.
 
@@ -62,7 +62,7 @@ A session lasts 24 hours, or 30 days when the user asks to be remembered. To cha
 
 The `replaced_by` foreign key of `refresh_token` uses `ON DELETE NO ACTION`. Delete a rotated token before its successor, or delete both in one statement.
 
-For a new database, use `postgres-store/schema.sql`. For an earlier `schema.sql`, apply the missing files in `postgres-store/upgrades/` in name order. The baseline is `0000_base.sql`, followed by the repeatable upgrades `0001_outbox.sql` and `0002_registration.sql`. `0001_outbox.sql` uses `CREATE TABLE IF NOT EXISTS`, meaning it cannot convert an existing plaintext `outbox` table.
+For a new database, use `postgres-store/schema.sql`. For an earlier `schema.sql`, apply the missing files in `postgres-store/upgrades/` in name order. The baseline is `0000_session.sql`, followed by the repeatable upgrades `0001_outbox.sql` and `0002_registration.sql`. `0001_outbox.sql` uses `CREATE TABLE IF NOT EXISTS`, meaning it cannot convert an existing plaintext `outbox` table. Stored emails in `app_user` must be lower case, enforced by `chk_app_user_email_lower`, which `0002_registration.sql` adds after converting existing addresses to lower case. When two rows differ only in case, the upgrade fails on the unique key, meaning the operator merges or deletes one account first.
 
 The Postgres store takes a transaction advisory lock for each email address. It hashes `go-auth:registration:email:` plus the lower-case email with `hashtextextended` and seed zero. A unique index enforces case-insensitive usernames.
 
@@ -84,6 +84,7 @@ go mod tidy -diff
 go vet ./...
 go fix -diff ./...
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 fmt --diff ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 go test -race -shuffle=on ./...
 ```

@@ -53,7 +53,7 @@ func (s *Service) Register(ctx context.Context, email string) error {
 		return registration.LogRefused(ctx, s.config.Logger, "refused registration", "invalid email", 0, err)
 	}
 	start := time.Now()
-	r, err := registration.RunTransaction(ctx, s.config.Store, func(tx registration.Tx) (registration.Result, error) {
+	r, err := registration.RunTransaction(ctx, s.config.Store.InTransaction, func(tx registration.Tx) (registration.Result, error) {
 		return s.register(ctx, tx, email)
 	})
 	if err := s.finishRegistration(ctx, start, err); err != nil {

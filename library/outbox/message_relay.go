@@ -63,13 +63,15 @@ func (r *Relay) Run(ctx context.Context) error {
 			return err
 		}
 		child, cancel := context.WithTimeout(ctx, storeTimeout)
+		started := time.Now()
 		claim, found, err := r.config.Store.ClaimDue(child, hold)
+		claim.Remaining -= time.Since(started)
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			r.warn(ctx, Claim{}, "claim failed")
+			r.config.Logger.WarnContext(ctx, "outbox claim failed")
 			found = false
 		}
 		if !found {
@@ -96,7 +98,7 @@ func wait(ctx context.Context, duration time.Duration) {
 
 func (r *Relay) deliver(ctx context.Context, claim Claim, failures *int) error {
 	if claim.Remaining <= 0 {
-		return r.remove(ctx, claim, "deleted expired message", "expired delete failed")
+		return r.remove(ctx, claim, "deleted expired message", "expired message not deleted")
 	}
 	if claim.SealedToken != nil {
 		token, err := r.sealer.Open(claim.SealedToken, claim.Message.TokenBinding())
@@ -112,7 +114,7 @@ func (r *Relay) deliver(ctx context.Context, claim Claim, failures *int) error {
 	cancel()
 	if err == nil {
 		*failures = 0
-		return r.remove(context.WithoutCancel(ctx), claim, "published message", "delete failed")
+		return r.remove(context.WithoutCancel(ctx), claim, "published message", "published message not deleted")
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -145,7 +147,7 @@ func (r *Relay) remove(ctx context.Context, claim Claim, success, failure string
 		return ctx.Err()
 	}
 	if err != nil {
-		r.warn(ctx, claim, failure)
+		r.config.Logger.WarnContext(ctx, failure, messageKey, claim.Message.ID, kindKey, claim.Message.Kind, attemptKey, claim.Attempt)
 	} else {
 		r.config.Logger.InfoContext(ctx, success, messageKey, claim.Message.ID, kindKey, claim.Message.Kind)
 	}
@@ -199,9 +201,5 @@ func (r *Relay) pause(ctx context.Context, failures int) {
 }
 
 func (r *Relay) warn(ctx context.Context, claim Claim, reason string) {
-	if claim.Attempt <= 0 {
-		r.config.Logger.WarnContext(ctx, deliveryFailed, reasonKey, reason)
-		return
-	}
 	r.config.Logger.WarnContext(ctx, deliveryFailed, reasonKey, reason, messageKey, claim.Message.ID, kindKey, claim.Message.Kind, attemptKey, claim.Attempt)
 }

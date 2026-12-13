@@ -201,7 +201,7 @@ func TestShouldResumeAfterClaimFailure(t *testing.T) {
 	if f.event(t, mocks.ClaimEnter, 1).At.Sub(f.event(t, mocks.ClaimExit, 0).At) < poll {
 		t.Fatal("short failure wait")
 	}
-	f.accepted(t, r, warning(row{}, leaseFailure))
+	f.accepted(t, r, operationWarning(row{}, leaseFailure))
 }
 
 type signalHandler struct {
@@ -213,12 +213,9 @@ func (h signalHandler) Handle(ctx context.Context, r slog.Record) error {
 	if err := h.Handler.Handle(ctx, r); err != nil {
 		return err
 	}
-	r.Attrs(func(a slog.Attr) bool {
-		if a.Key == reasonKey && a.Value.String() == leaseFailure {
-			h.signal()
-		}
-		return true
-	})
+	if r.Message == leaseFailure {
+		h.signal()
+	}
 	return nil
 }
 
@@ -235,7 +232,7 @@ func TestShouldStopDuringEitherWait(t *testing.T) {
 			if failed {
 				f.store.FaultPhase = mocks.ClaimEnter
 				f.config.Logger = slog.New(signalHandler{f.config.Logger.Handler(), notify})
-				logs = append(logs, warning(row{}, leaseFailure))
+				logs = append(logs, operationWarning(row{}, leaseFailure))
 			} else {
 				f.store.Observe = func(e mocks.Event) {
 					if e.Phase == mocks.ClaimExit && !e.Found && e.Err == nil {
@@ -324,6 +321,16 @@ func drain(t *testing.T, rotate bool) {
 }
 
 func TestShouldDiscardExpiredMail(t *testing.T) {
+	t.Run("should discard mail that expires during the claim", func(t *testing.T) {
+		f := newFixture(t)
+		r := mocks.Verification(f.now, f.sealer)
+		r = f.seed(t, r)
+		f.store.Base = mocks.AtExpiry{Store: f.store.Base, Remaining: time.Millisecond}
+		f.run(t, mocks.ClaimEnter, 2)
+		f.sent(t)
+		f.rows(t, 0)
+		f.logged(t, noticeLine(r, expired))
+	})
 	for _, k := range []string{outbox.KindEmailVerification, outbox.KindSignupAttempt} {
 		for _, age := range []time.Duration{0, time.Microsecond} {
 			t.Run(fmt.Sprintf("should delete %s without sending %s after expiry", k, age), func(t *testing.T) {
@@ -363,7 +370,7 @@ func TestShouldWarnWhenExpiredDeleteFails(t *testing.T) {
 	f.run(t, mocks.ClaimEnter, 2)
 	f.sent(t)
 	f.held(t, r)
-	f.logged(t, warning(r, "expired delete failed"))
+	f.logged(t, operationWarning(r, "expired message not deleted"))
 }
 
 func TestShouldStopDuringExpiredDelete(t *testing.T) {
@@ -429,7 +436,7 @@ func TestShouldFinishAcceptedMailOnShutdown(t *testing.T) {
 				if failed {
 					f.sent(t, r)
 					f.held(t, r)
-					f.logged(t, warning(r, cleanupFailure))
+					f.logged(t, operationWarning(r, cleanupFailure))
 				} else {
 					f.accepted(t, r)
 				}
@@ -449,7 +456,7 @@ func TestShouldRepeatAfterDeleteFailure(t *testing.T) {
 	}
 	f.sent(t, r)
 	f.held(t, r)
-	f.logged(t, warning(r, cleanupFailure))
+	f.logged(t, operationWarning(r, cleanupFailure))
 	next := newFixture(t)
 	next.config.TokenSealKeys = f.config.TokenSealKeys
 	r.AttemptCount = 1

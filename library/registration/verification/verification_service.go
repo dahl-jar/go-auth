@@ -17,7 +17,6 @@ const (
 	refusedVerificationEvent = "refused verification"
 	usernameTakenReason      = "username taken"
 	accountExistsReason      = "account exists"
-	countKey                 = "count"
 	maxTokenBytes            = 128
 )
 
@@ -73,7 +72,7 @@ func (s *Service) Verify(ctx context.Context, input VerifyInput) error {
 	if err != nil {
 		return err
 	}
-	if reason := linkReason(v, registration.NowUTC(s.config.Now), s.config.MaxVerifyAttempts); reason != "" {
+	if reason := s.attemptReason(v); reason != "" {
 		return registration.LogRefused(ctx, s.config.Logger, refusedVerificationEvent, reason, 0, registration.ErrInvalidToken)
 	}
 	return s.complete(ctx, input, v.Email, digest)
@@ -101,7 +100,7 @@ func (s *Service) complete(ctx context.Context, input VerifyInput, email, digest
 }
 
 func (s *Service) create(ctx context.Context, email, digest, username, hash string) error {
-	r, err := registration.RunTransaction(ctx, s.config.Store, func(tx registration.Tx) (registration.Result, error) {
+	r, err := registration.RunTransaction(ctx, s.config.Store.InTransaction, func(tx registration.Tx) (registration.Result, error) {
 		return s.verify(ctx, tx, email, digest, username, hash)
 	})
 	if err != nil {
@@ -114,14 +113,25 @@ func (s *Service) create(ctx context.Context, email, digest, username, hash stri
 	return nil
 }
 
-func linkReason(v *registration.StoredVerification, now time.Time, limit int) string {
+func (s *Service) attemptReason(v *registration.StoredVerification) string {
+	if v == nil {
+		return "token not found or account exists"
+	}
+	if reason := linkReason(v, registration.NowUTC(s.config.Now)); reason != "" {
+		return reason
+	}
+	if v.Attempts > s.config.MaxVerifyAttempts {
+		return "attempts used"
+	}
+	return ""
+}
+
+func linkReason(v *registration.StoredVerification, now time.Time) string {
 	switch {
 	case v == nil:
 		return "token not found"
 	case !now.Before(v.ExpiresAt):
 		return "token expired"
-	case v.Attempts > limit:
-		return "attempts used"
 	}
 	return ""
 }
@@ -140,7 +150,7 @@ func (s *Service) verify(ctx context.Context, tx registration.Tx, email, digest,
 	if user != nil {
 		r.UserID = user.ID
 	}
-	if reason := linkReason(v, now, s.config.MaxVerifyAttempts); reason != "" {
+	if reason := linkReason(v, now); reason != "" {
 		r.Reason = reason
 		return r, registration.ErrInvalidToken
 	}
@@ -173,7 +183,7 @@ func (s *Service) PurgeExpired(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	s.config.Logger.InfoContext(ctx, "purged expired links", countKey, count)
+	s.config.Logger.InfoContext(ctx, "purged expired links", "count", count)
 	return count, nil
 }
 

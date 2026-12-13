@@ -1,5 +1,24 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+UPDATE app_user
+SET email = lower(email)
+WHERE email <> lower(email);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'app_user'::regclass
+          AND conname = 'chk_app_user_email_lower'
+    ) THEN
+        ALTER TABLE app_user
+            ADD CONSTRAINT chk_app_user_email_lower CHECK (email = lower(email)) NOT VALID;
+    END IF;
+END;
+$$;
+
+ALTER TABLE app_user VALIDATE CONSTRAINT chk_app_user_email_lower;
+
 ALTER TABLE app_user
     ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     ADD COLUMN IF NOT EXISTS signup_notice_sent_at TIMESTAMPTZ;

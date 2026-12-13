@@ -402,7 +402,7 @@ func TestShouldReportClaimFailure(t *testing.T) {
 	m.rows(t, a)
 }
 
-func TestShouldDeleteOnlyAcceptedMail(t *testing.T) {
+func TestShouldDeleteOnlySelectedMail(t *testing.T) {
 	m := newMailbox(t)
 	a := m.leased(t)
 	b := m.leased(t)

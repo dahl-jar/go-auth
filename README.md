@@ -83,8 +83,8 @@ flowchart LR
   Lock --> Check[Recheck link and account]
   Check -.-> Dead
   Check --> Create[Create verified account]
-  Create -.->|username taken| Retry
-  Create -.->|email exists| Dead
+  Create -.-> Retry
+  Create -.-> Dead
   Create --> Clear[Delete links and queued verification mail for this email]
 ```
 

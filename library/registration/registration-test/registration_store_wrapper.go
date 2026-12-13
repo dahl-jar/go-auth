@@ -6,11 +6,14 @@ import (
 
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/registration"
+	"github.com/dahl-jar/go-auth/library/registration/signup"
+	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
 type (
 	Store struct {
-		Real                                                      registration.Store
+		transactions                                              signup.Store
+		real                                                      verification.Store
 		Limit                                                     int
 		CheckedUsername                                           bool
 		Done                                                      chan struct{}
@@ -24,7 +27,8 @@ type (
 )
 
 var (
-	_ registration.Store = (*Store)(nil)
+	_ signup.Store       = (*Store)(nil)
+	_ verification.Store = (*Store)(nil)
 	_ registration.Tx    = (*tx)(nil)
 )
 
@@ -36,14 +40,14 @@ const (
 
 func (s *Store) UsernameTaken(ctx context.Context, username string) (bool, error) {
 	s.CheckedUsername = true
-	return s.Real.UsernameTaken(ctx, username)
+	return s.real.UsernameTaken(ctx, username)
 }
 
 func (s *Store) InTransaction(ctx context.Context, work func(registration.Tx) error) error {
 	if err := s.pause(ctx, s.BeforeTransaction); err != nil {
 		return err
 	}
-	err := s.Real.InTransaction(ctx, func(inner registration.Tx) error { return work(&tx{real: inner, gates: s}) })
+	err := s.transactions.InTransaction(ctx, func(inner registration.Tx) error { return work(&tx{real: inner, gates: s}) })
 	if s.Done != nil {
 		select {
 		case s.Done <- struct{}{}:
@@ -65,7 +69,7 @@ func (s *Store) DeleteExpiredVerifications(ctx context.Context, expiredBefore ti
 	if err := s.pause(ctx, s.BeforePurge); err != nil {
 		return 0, err
 	}
-	n, err := s.Real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
+	n, err := s.real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
 	if err != nil {
 		return 0, err
 	}
@@ -91,7 +95,7 @@ func (x *tx) LockVerification(ctx context.Context, digest string) (*registration
 }
 
 func (s *Store) MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error) {
-	return s.Real.MarkAttempt(ctx, digest, limit)
+	return s.real.MarkAttempt(ctx, digest, limit)
 }
 
 func (x *tx) CreateUser(ctx context.Context, username, email, hash string, at time.Time) (int64, error) {
