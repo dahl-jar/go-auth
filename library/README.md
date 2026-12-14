@@ -60,7 +60,7 @@ A session lasts 24 hours, or 30 days when the user asks to be remembered. To cha
 
 ## HTTP sessions
 
-Import `github.com/dahl-jar/go-auth/library/session-http`. Pass the session service and the shared path prefix of the refresh and logout routes to `sessionhttp.NewHandlers`. The application chooses the paths on its router, and mounts `LogoutAll` directly because it already runs `RequireUser`:
+Import `github.com/dahl-jar/go-auth/library/session-http`. The application chooses the paths:
 
 ```go
 import (
@@ -100,59 +100,38 @@ func currentUser(writer http.ResponseWriter, request *http.Request) {
 }
 ```
 
-Build `Handlers` with `NewHandlers` before mounting routes. Calling a method on a nil or uninitialized `Handlers` panics with `sessionhttp: uninitialized handlers`. On initialized handlers, `RequireUser(nil)` panics with `sessionhttp: nil next handler`.
+Each action takes a POST request with `Content-Type: application/json`. Login takes `identifier`, `password` and an optional `remember`. Both tokens travel only in `Secure`, `HttpOnly` cookies, and the response body has the user ID.
 
-Send a POST request with `Content-Type: application/json` to each action. `Refresh`, `Logout` and `LogoutAll` accept media type parameters and ignore the body. For login, send a JSON object with string fields `identifier` and `password` and an optional boolean `remember`. The handler rejects oversized bodies before parsing.
-
-`Logout` uses the refresh cookie to identify the session. It clears both cookies and returns 204 even if the refresh cookie is missing or unknown. `RequireUser` checks the access cookie and calls the next handler only when the token is valid and its credential version is current.
-
-Rate-limit `Login` by caller and by identifier, and `Refresh` by caller. `Login` hashes one password for each well-formed request.
+Rate-limit `Login` and `Refresh` in the application.
 
 ### Settings
 
-| `sessionhttp.Config` field | Required or default | Use |
+| `sessionhttp.Config` field | Default | Use |
 |---|---|---|
-| `Sessions` | Required | Pass a non-nil `*session.Service`. |
-| `RefreshPath` | Required | Use a valid cookie path starting with `/`. |
-| `AccessCookieName` | `__Host-access` | The access cookie uses `Path=/`. |
-| `RefreshCookieName` | `__Secure-refresh` | The refresh cookie uses `RefreshPath`. If the name starts with `__Host-` in any ASCII case, set `RefreshPath` to `/`. |
-| `SameSite` | `http.SameSiteStrictMode` | Also accepts `http.SameSiteLaxMode`. |
-| `MaxBodyBytes` | 4096 | Set a positive byte limit for login. Zero selects the default. |
-| `TrustedOrigins` | No additional origins | List trusted frontend origins for `http.CrossOriginProtection`. |
-| `Logger` | `slog.Default()` | Pass a `*slog.Logger` to use the application logger. |
-| `OnError` | `nil` | Set `func(ctx context.Context, err error)` to receive unexpected errors. |
+| `Sessions` | Required | The `*session.Service`. |
+| `RefreshPath` | Required | The shared path prefix of the refresh and logout routes. |
+| `AccessCookieName` | `__Host-access` | |
+| `RefreshCookieName` | `__Secure-refresh` | |
+| `SameSite` | Strict | Lax is also valid. |
+| `MaxBodyBytes` | 4096 | The limit for a login body. |
+| `TrustedOrigins` | None | Frontend origins that pass the cross-site check. |
+| `Logger` | `slog.Default()` | |
+| `OnError` | `nil` | Receives each unexpected error. |
 
-Use distinct, valid cookie names. `NewHandlers` returns an error for invalid settings, including negative body limits and origins that `http.CrossOriginProtection.AddTrustedOrigin` rejects.
-
-Both cookies use `Secure`, `HttpOnly` and the configured `SameSite` value and omit `Domain`. With `remember: false`, both omit `Expires` and `Max-Age`, while with `remember: true`, both expire at the refresh deadline, which refresh keeps. Clearing a cookie sets an empty value and `Max-Age=0` with the same name, path and attributes.
-
-When a request has no refresh cookie or more than one, `Refresh` answers 401 and clears both cookies. `Logout` revokes each different refresh cookie value it receives, up to 8. `RequireUser` answers 401 when a request has more than one access cookie. When an application shares its registrable domain with less-trusted subdomains, set `RefreshCookieName` with the `__Host-` prefix and `RefreshPath` to `/`. A sibling subdomain can set a `__Secure-` cookie for the whole domain, which this setting prevents.
+When less-trusted subdomains share the domain, give `RefreshCookieName` the `__Host-` prefix and set `RefreshPath` to `/`.
 
 ### Responses
 
-Each action and `RequireUser` run the cross-site check first on unsafe methods. All responses in the table except 204 send `Cache-Control: no-store`. Errors use `Content-Type: application/problem+json` and the RFC 9457 fields `type` (`about:blank`), `title` (the HTTP status text), `status` (the number) and `detail`.
+Errors are RFC 9457 problem JSON.
 
-Every 401 response includes `WWW-Authenticate: Session`, which is the authentication scheme defined by `session-http`.
-
-| Case | Status | Result or problem `detail` |
-|---|---|---|
-| Login or refresh succeeds | 200 | `Content-Type: application/json`, body `{"userId":<id>}`, both cookies set |
-| Logout or logout everywhere succeeds | 204 | Empty body, both cookies cleared |
-| Unknown user, wrong password or unverified email | 401 | `Invalid credentials`, `WWW-Authenticate: Session` (identical status, headers and body) |
-| Missing or invalid refresh cookie on refresh, including expired or reused tokens | 401 | `Invalid credentials`, `WWW-Authenticate: Session`, both cookies cleared |
-| Missing, invalid, expired or outdated access token in `RequireUser` or `LogoutAll` | 401 | `Authentication required`, `WWW-Authenticate: Session` |
-| Cross-site check fails | 403 | `Cross-origin request refused` |
-| Malformed login JSON, unknown field, second JSON value, blank identifier or password | 400 | `Malformed request body` |
-| More than 8 different refresh cookies on `Logout` | 400 | `Too many refresh cookies` |
-| Login body exceeds `MaxBodyBytes` | 413 | `Request body too large` |
-| Login content type differs from `application/json` | 415 | `Unsupported media type` |
-| Missing or non-JSON content type on `Refresh`, `Logout` or `LogoutAll` | 415 | `Unsupported media type` |
-| Method other than POST on an action | 405 | `Method not allowed`, `Allow: POST` |
-| Unexpected error from the store, hasher or token issuer, other than failed session revocation on a reused refresh token | 500 | `An unexpected error occurred` |
-
-When session revocation fails on a reused refresh token, `Refresh` answers 401 with cleared cookies. It still logs `request failed` at Error level with the route and without error text, and calls `Config.OnError` even when cancelled. On every other unexpected error, `session-http` answers 500 and reports the failure the same way. However, when the caller cancels a request that fails with any other unexpected error, `session-http` writes no problem body, writes no error line and makes no `Config.OnError` call.
-
-When `RequireUser` refuses access, it logs `refused request` once at Debug level with the reason `missing access cookie` or `invalid access token`, while a cross-site refusal (403) writes no log line.
+| Status | Case |
+|---|---|
+| 200 | Login or refresh succeeded. The body is `{"userId":<id>}`. |
+| 204 | Logout succeeded. |
+| 400, 405, 413, 415 | The request is malformed. |
+| 401 | Wrong credentials, or a missing or invalid cookie. |
+| 403 | Cross-site request. |
+| 500 | Unexpected error. It also goes to `Logger` and `OnError`. |
 
 ## Schema
 

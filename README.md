@@ -166,27 +166,17 @@ sequenceDiagram
 
 Go 1.27 · net/http · JSON
 
-The `session-http` package provides four POST handlers and middleware for protected routes, while the application chooses the router and paths. Each handler and the middleware check unsafe requests for cross-site access first.
+The `session-http` package has four POST handlers and one middleware. The application chooses the router and the paths. Both tokens travel only in Secure, HttpOnly cookies.
 
-### Login over HTTP
+| Handler | Result |
+|---|---|
+| `Login` | Checks the credentials, sets both cookies and returns the user ID. |
+| `Refresh` | Replaces both cookies and keeps the deadline of the first login. |
+| `Logout` | Revokes the session of the refresh cookie and clears both cookies. |
+| `LogoutAll` | Revokes every session of the user. |
+| `RequireUser` | Passes the verified user ID to the next handler. |
 
-`Login` accepts an identifier, a password and an optional `remember` flag. On success, it returns the user ID in JSON and sends both tokens only in Secure, HttpOnly cookies. An unknown user, a wrong password and an unverified email receive the same 401 response.
-
-### Refresh over HTTP
-
-`Refresh` reads the refresh cookie, replaces both cookies and returns the user ID, while the refresh deadline of the first login stays. It refuses any request that has more than one refresh cookie. When session revocation fails on a reused refresh token, `Refresh` still answers 401 and reports the failure in the `request failed` log line and to `Config.OnError`.
-
-### Logout over HTTP
-
-`Logout` needs only the refresh cookie and revokes the session of up to 8 different refresh cookie values. With more than 8 it answers 400 and revokes nothing. It clears both cookies and returns 204 even when the refresh cookie is missing or unknown.
-
-### Log out everywhere
-
-`LogoutAll` checks the access cookie, revokes all sessions for the user, invalidates their access tokens and clears both cookies.
-
-### Protect a route
-
-`RequireUser` checks the access token and the user's current credential version. The next handler reads the verified user ID from the request context.
+Settings and responses: [library/README.md](library/README.md#http-sessions).
 
 A dashed arrow marks a refusal:
 
