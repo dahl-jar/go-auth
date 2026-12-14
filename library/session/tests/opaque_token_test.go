@@ -1,32 +1,31 @@
 package sessiontests
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
+	"slices"
 	"testing"
 )
 
-func digest(key []byte, token string) string {
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(token))
-	return hex.EncodeToString(mac.Sum(nil))
+func TestShouldIssueOpaqueRefreshTokens(t *testing.T) {
+	fixture := verifiedFixture(t)
+	first := fixture.startSession(t, ordinary)
+
+	second, err := fixture.service.Login(t.Context(), fixture.input)
+
+	fixture.wantGrant(t, second, err)
+	wantOpaqueTokens(t, first.RefreshToken, second.RefreshToken)
 }
 
-func TestShouldIssueOpaqueRefreshTokens(t *testing.T) {
-	const encoded = 43
-	const decoded = 32
-	f := verified(t)
-	a, b := f.login(t, ordinary), f.login(t, ordinary)
-	if a.RefreshToken == b.RefreshToken {
-		t.Error("repeated refresh token")
-	}
-	for _, token := range []string{a.RefreshToken, b.RefreshToken} {
-		raw, err := base64.RawURLEncoding.Strict().DecodeString(token)
-		check(t, err)
-		if len(raw) != decoded || len(token) != encoded {
-			t.Error("wrong refresh token length")
-		}
+func TestShouldStoreOnlyRefreshDigests(t *testing.T) {
+	fixture := verifiedFixture(t)
+	originalKey := slices.Clone(fixture.config.TokenHashKey)
+	clear(fixture.config.TokenHashKey)
+	first := fixture.startSession(t, ordinary)
+
+	second, err := fixture.service.Login(t.Context(), fixture.input)
+
+	fixture.wantGrant(t, second, err)
+	records := fixture.wantRows(t, 2)
+	if first.RefreshToken == second.RefreshToken || records[0].hash != digest(originalKey, first.RefreshToken) || records[1].hash != digest(originalKey, second.RefreshToken) {
+		t.Error("incorrect stored digests")
 	}
 }

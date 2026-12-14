@@ -100,7 +100,7 @@ func NewHasher(config Config) (*Hasher, error) {
 	if err := config.validate(); err != nil {
 		return nil, err
 	}
-	h := &Hasher{
+	hasher := &Hasher{
 		config: config,
 		ceiling: argonParams{
 			memory:  max(config.Argon2MemoryKiB, readMemoryKiB),
@@ -109,93 +109,93 @@ func NewHasher(config Config) (*Hasher, error) {
 		},
 		slots: make(chan struct{}, config.MaxConcurrentHashes),
 	}
-	dummy, err := h.Hash(context.Background(), "")
+	dummyHash, err := hasher.Hash(context.Background(), "")
 	if err != nil {
 		return nil, err
 	}
-	h.dummy = dummy
-	return h, nil
+	hasher.dummy = dummyHash
+	return hasher, nil
 }
 
-func (c Config) params() argonParams {
-	return argonParams{memory: c.Argon2MemoryKiB, time: c.Argon2Time, threads: c.Argon2Threads}
+func (config Config) params() argonParams {
+	return argonParams{memory: config.Argon2MemoryKiB, time: config.Argon2Time, threads: config.Argon2Threads}
 }
 
-func (c Config) validate() error {
-	if c.MaxConcurrentHashes < 0 {
+func (config Config) validate() error {
+	if config.MaxConcurrentHashes < 0 {
 		return errors.New("password: MaxConcurrentHashes must be nonnegative")
 	}
-	if c.WriteBcrypt && c.UpgradeBcrypt {
+	if config.WriteBcrypt && config.UpgradeBcrypt {
 		return errors.New("password: WriteBcrypt and UpgradeBcrypt cannot both be enabled")
 	}
-	return c.params().validate()
+	return config.params().validate()
 }
 
-func (p argonParams) validate() error {
-	if p.time == 0 || p.threads == 0 {
+func (parameters argonParams) validate() error {
+	if parameters.time == 0 || parameters.threads == 0 {
 		return ErrHashMalformed
 	}
-	if p.memory < minLaneKiB*uint32(p.threads) {
+	if parameters.memory < minLaneKiB*uint32(parameters.threads) {
 		return errors.New("password: Argon2MemoryKiB must be at least 8 times Argon2Threads")
 	}
 	return nil
 }
 
-func (h *Hasher) acquire(ctx context.Context) error {
+func (hasher *Hasher) acquire(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	select {
-	case h.slots <- struct{}{}:
+	case hasher.slots <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (h *Hasher) release() {
-	<-h.slots
+func (hasher *Hasher) release() {
+	<-hasher.slots
 }
 
-func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
-	if err := h.acquire(ctx); err != nil {
+func (hasher *Hasher) Hash(ctx context.Context, password string) (string, error) {
+	if err := hasher.acquire(ctx); err != nil {
 		return "", err
 	}
-	defer h.release()
-	if !h.config.WriteBcrypt {
-		return h.config.params().encode(password, h.config.OnHashStart)
+	defer hasher.release()
+	if !hasher.config.WriteBcrypt {
+		return hasher.config.params().encode(password, hasher.config.OnHashStart)
 	}
-	input, err := bcryptInput(password)
+	passwordBytes, err := bcryptInput(password)
 	if err != nil {
 		return "", err
 	}
-	if h.config.OnHashStart != nil {
-		h.config.OnHashStart()
+	if hasher.config.OnHashStart != nil {
+		hasher.config.OnHashStart()
 	}
-	stored, err := bcrypt.GenerateFromPassword(input, bcryptCost)
+	storedHash, err := bcrypt.GenerateFromPassword(passwordBytes, bcryptCost)
 	if err != nil {
 		return "", fmt.Errorf("password: generate bcrypt hash: %w", err)
 	}
-	return string(stored), nil
+	return string(storedHash), nil
 }
 
-func (h *Hasher) Verify(ctx context.Context, password, hash string) (Match, error) {
-	if err := h.acquire(ctx); err != nil {
+func (hasher *Hasher) Verify(ctx context.Context, password, hash string) (Match, error) {
+	if err := hasher.acquire(ctx); err != nil {
 		return Match{}, err
 	}
-	defer h.release()
+	defer hasher.release()
 	switch {
 	case strings.HasPrefix(hash, argonPrefix):
-		return h.verifyArgon(password, hash)
+		return hasher.verifyArgon(password, hash)
 	case strings.HasPrefix(hash, bcryptA), strings.HasPrefix(hash, bcryptB), strings.HasPrefix(hash, bcryptY), strings.HasPrefix(hash, bcryptOriginal):
-		return h.verifyBcrypt(password, hash)
+		return hasher.verifyBcrypt(password, hash)
 	default:
 		return Match{}, ErrHashMalformed
 	}
 }
 
-func (h *Hasher) VerifyAbsentUser(ctx context.Context, password string) error {
-	_, err := h.Verify(ctx, password, h.dummy)
+func (hasher *Hasher) VerifyAbsentUser(ctx context.Context, password string) error {
+	_, err := hasher.Verify(ctx, password, hasher.dummy)
 	return err
 }
 
@@ -214,15 +214,15 @@ func validBcryptEncoding(hash string) bool {
 	if len(hash) != size {
 		return false
 	}
-	for _, char := range hash[size-bcryptBodyBytes:] {
-		if !strings.ContainsRune(bcryptAlphabet, char) {
+	for _, character := range hash[size-bcryptBodyBytes:] {
+		if !strings.ContainsRune(bcryptAlphabet, character) {
 			return false
 		}
 	}
 	return true
 }
 
-func (h *Hasher) verifyBcrypt(password, hash string) (Match, error) {
+func (hasher *Hasher) verifyBcrypt(password, hash string) (Match, error) {
 	if !validBcryptEncoding(hash) {
 		return Match{}, ErrHashMalformed
 	}
@@ -230,11 +230,11 @@ func (h *Hasher) verifyBcrypt(password, hash string) (Match, error) {
 	if err != nil || cost > bcryptReadCost {
 		return Match{}, ErrHashMalformed
 	}
-	input := []byte(password[:min(len(password), bcryptLimit)])
-	if h.config.OnHashStart != nil {
-		h.config.OnHashStart()
+	passwordBytes := []byte(password[:min(len(password), bcryptLimit)])
+	if hasher.config.OnHashStart != nil {
+		hasher.config.OnHashStart()
 	}
-	err = bcrypt.CompareHashAndPassword([]byte(hash), input)
+	err = bcrypt.CompareHashAndPassword([]byte(hash), passwordBytes)
 	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 		return Match{}, nil
 	}
@@ -244,14 +244,14 @@ func (h *Hasher) verifyBcrypt(password, hash string) (Match, error) {
 	if len(password) > bcryptLimit {
 		return Match{}, nil
 	}
-	return Match{Matches: true, NeedsRehash: h.config.UpgradeBcrypt}, nil
+	return Match{Matches: true, NeedsRehash: hasher.config.UpgradeBcrypt}, nil
 }
 
-func (p argonParams) derive(password string, salt []byte) []byte {
-	return argon2.IDKey([]byte(password), salt, p.time, p.memory, p.threads, keyBytes)
+func (parameters argonParams) derive(password string, salt []byte) []byte {
+	return argon2.IDKey([]byte(password), salt, parameters.time, parameters.memory, parameters.threads, keyBytes)
 }
 
-func (p argonParams) encode(password string, onHashStart func()) (string, error) {
+func (parameters argonParams) encode(password string, onHashStart func()) (string, error) {
 	salt := make([]byte, saltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("password: read password salt: %w", err)
@@ -259,25 +259,25 @@ func (p argonParams) encode(password string, onHashStart func()) (string, error)
 	if onHashStart != nil {
 		onHashStart()
 	}
-	key := p.derive(password, salt)
-	return fmt.Sprintf(phcFormat, argon2.Version, p.memory, p.time, p.threads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
+	key := parameters.derive(password, salt)
+	return fmt.Sprintf(phcFormat, argon2.Version, parameters.memory, parameters.time, parameters.threads, base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
-func (h *Hasher) verifyArgon(password, hash string) (Match, error) {
-	params, salt, key, err := decodePHC(hash, h.ceiling)
+func (hasher *Hasher) verifyArgon(password, hash string) (Match, error) {
+	parameters, salt, key, err := decodePHC(hash, hasher.ceiling)
 	if err != nil {
 		return Match{}, err
 	}
-	if h.config.OnHashStart != nil {
-		h.config.OnHashStart()
+	if hasher.config.OnHashStart != nil {
+		hasher.config.OnHashStart()
 	}
-	derived := params.derive(password, salt)
-	matches := subtle.ConstantTimeCompare(derived, key) == 1
-	return Match{Matches: matches, NeedsRehash: matches && !h.config.WriteBcrypt && params != h.config.params()}, nil
+	derivedKey := parameters.derive(password, salt)
+	matches := subtle.ConstantTimeCompare(derivedKey, key) == 1
+	return Match{Matches: matches, NeedsRehash: matches && !hasher.config.WriteBcrypt && parameters != hasher.config.params()}, nil
 }
 
-func (p argonParams) exceeds(ceiling argonParams) bool {
-	return p.memory > ceiling.memory || p.time > ceiling.time || p.threads > ceiling.threads
+func (parameters argonParams) exceeds(ceiling argonParams) bool {
+	return parameters.memory > ceiling.memory || parameters.time > ceiling.time || parameters.threads > ceiling.threads
 }
 
 func decodePHC(hash string, ceiling argonParams) (argonParams, []byte, []byte, error) {
@@ -296,8 +296,8 @@ func decodePHC(hash string, ceiling argonParams) (argonParams, []byte, []byte, e
 	if len(fields) != phcFields || fields[startIndex] != "" || fields[algorithmIndex] != algorithm || fields[versionIndex] != version {
 		return argonParams{}, nil, nil, ErrHashMalformed
 	}
-	params, err := parseParams(fields[paramsIndex])
-	if err != nil || params.exceeds(ceiling) {
+	parameters, err := parseParams(fields[paramsIndex])
+	if err != nil || parameters.exceeds(ceiling) {
 		return argonParams{}, nil, nil, ErrHashMalformed
 	}
 	salt, err := decodeField(fields[saltIndex], saltBytes)
@@ -308,7 +308,7 @@ func decodePHC(hash string, ceiling argonParams) (argonParams, []byte, []byte, e
 	if err != nil {
 		return argonParams{}, nil, nil, err
 	}
-	return params, salt, key, nil
+	return parameters, salt, key, nil
 }
 
 func parseParams(field string) (argonParams, error) {
@@ -334,11 +334,11 @@ func parseParams(field string) (argonParams, error) {
 	if err != nil || threads > math.MaxUint8 {
 		return argonParams{}, ErrHashMalformed
 	}
-	params := argonParams{memory: uint32(memory), time: uint32(iterations), threads: uint8(threads)}
-	if params.validate() != nil {
+	parameters := argonParams{memory: uint32(memory), time: uint32(iterations), threads: uint8(threads)}
+	if parameters.validate() != nil {
 		return argonParams{}, ErrHashMalformed
 	}
-	return params, nil
+	return parameters, nil
 }
 
 func parseCost(field, label string, width int) (uint64, error) {
@@ -354,9 +354,9 @@ func decodeField(field string, size int) ([]byte, error) {
 	if len(field) != encoding.EncodedLen(size) {
 		return nil, ErrHashMalformed
 	}
-	raw, err := encoding.DecodeString(field)
-	if err != nil || len(raw) != size || encoding.EncodeToString(raw) != field {
+	decoded, err := encoding.DecodeString(field)
+	if err != nil || len(decoded) != size || encoding.EncodeToString(decoded) != field {
 		return nil, ErrHashMalformed
 	}
-	return raw, nil
+	return decoded, nil
 }

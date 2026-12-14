@@ -2,19 +2,19 @@ package mocks
 
 import postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 
-func user(name, hash string) postgresstoretest.User {
+func newUser(name, hash string) postgresstoretest.User {
 	return postgresstoretest.User{Username: name, Email: name + "@example.test", PasswordHash: hash, EmailVerified: true, CredentialVersion: 7}
 }
-func Verified(hash string) postgresstoretest.User { return user("verified", hash) }
+func Verified(hash string) postgresstoretest.User { return newUser("verified", hash) }
 func Unverified(hash string) postgresstoretest.User {
-	u := user("pending", hash)
-	u.EmailVerified = false
-	return u
+	account := newUser("pending", hash)
+	account.EmailVerified = false
+	return account
 }
 
 func Deleted(hash string) postgresstoretest.User {
-	u := user("deleted", hash)
-	u.Deleted = true
-	return u
+	account := newUser("deleted", hash)
+	account.Deleted = true
+	return account
 }
-func Bcrypt(hash string) postgresstoretest.User { return user("legacy", hash) }
+func Bcrypt(hash string) postgresstoretest.User { return newUser("legacy", hash) }

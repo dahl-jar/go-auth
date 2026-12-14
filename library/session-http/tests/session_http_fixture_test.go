@@ -45,11 +45,12 @@ const (
 	userIDBase     = 10
 )
 
-type fixture struct {
+type sessionFixture struct {
 	pool         *pgxpool.Pool
-	store        logoutStore
+	store        countingStore
 	sessions     *session.Service
 	handlers     *sessionhttp.Handlers
+	routes       http.Handler
 	server       *httptest.Server
 	client       *http.Client
 	calls        atomic.Int64
@@ -67,40 +68,41 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func newFixture(t *testing.T, config sessionhttp.Config) *fixture {
+func newFixture(t *testing.T, config sessionhttp.Config) *sessionFixture {
 	t.Helper()
 	passwords, err := password.NewHasher(password.Config{Argon2MemoryKiB: memoryKiB, Argon2Time: iterations, Argon2Threads: lanes})
 	must(t, err)
-	f := &fixture{pool: postgresstoretest.NewPool(t), passwords: passwords}
-	f.seconds.Store(time.Now().Unix())
-	f.store.Store = postgresstore.New(f.pool)
-	tokens, err := accesstoken.NewIssuer(accesstoken.Config{Secret: key(t), Issuer: rand.Text(), Audience: rand.Text(), Lifetime: accessLife, Now: f.now})
+	fixture := &sessionFixture{pool: postgresstoretest.NewPool(t), passwords: passwords}
+	fixture.seconds.Store(time.Now().Unix())
+	fixture.store.Store = postgresstore.New(fixture.pool)
+	tokens, err := accesstoken.NewIssuer(accesstoken.Config{Secret: key(t), Issuer: rand.Text(), Audience: rand.Text(), Lifetime: accessLife, Now: fixture.now})
 	must(t, err)
-	f.sessions, err = session.NewService(session.Config{Store: &f.store, Passwords: f.passwords, AccessTokens: tokens, TokenHashKey: key(t), Now: f.now, Logger: slog.New(slog.DiscardHandler)})
+	fixture.sessions, err = session.NewService(session.Config{Store: &fixture.store, Passwords: fixture.passwords, AccessTokens: tokens, TokenHashKey: key(t), Now: fixture.now, Logger: slog.New(slog.DiscardHandler)})
 	must(t, err)
-	f.handlers = f.buildHandlers(t, config)
+	fixture.handlers = fixture.buildHandlers(t, config)
 	mux := http.NewServeMux()
-	mux.Handle(loginPath, f.handlers.Login())
-	mux.Handle(refresh, f.handlers.Refresh())
-	mux.Handle(logout, f.handlers.Logout())
-	mux.Handle(logoutAll, f.handlers.LogoutAll())
-	mux.Handle(protectedPath, f.handlers.RequireUser(http.HandlerFunc(f.protected)))
-	f.server = httptest.NewTLSServer(mux)
-	t.Cleanup(f.server.Close)
-	f.client = f.newClient(t)
-	return f
+	mux.Handle(loginPath, fixture.handlers.Login())
+	mux.Handle(refresh, fixture.handlers.Refresh())
+	mux.Handle(logout, fixture.handlers.Logout())
+	mux.Handle(logoutAll, fixture.handlers.LogoutAll())
+	mux.Handle(protectedPath, fixture.handlers.RequireUser(http.HandlerFunc(fixture.protected)))
+	fixture.routes = mux
+	fixture.server = httptest.NewTLSServer(mux)
+	t.Cleanup(fixture.server.Close)
+	fixture.client = fixture.newClient(t)
+	return fixture
 }
 
-func (f *fixture) buildHandlers(t *testing.T, config sessionhttp.Config) *sessionhttp.Handlers {
+func (fixture *sessionFixture) buildHandlers(t *testing.T, config sessionhttp.Config) *sessionhttp.Handlers {
 	t.Helper()
-	config.Sessions = f.sessions
+	config.Sessions = fixture.sessions
 	if config.RefreshPath == "" {
 		config.RefreshPath = refreshPath
 	}
-	config.Logger = slog.New(slog.NewJSONHandler(&f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	config.Logger = slog.New(slog.NewJSONHandler(&fixture.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	config.OnError = func(ctx context.Context, err error) {
-		f.errorContext = ctx
-		f.causes = append(f.causes, err)
+		fixture.errorContext = ctx
+		fixture.causes = append(fixture.causes, err)
 	}
 	handlers, err := sessionhttp.NewHandlers(config)
 	must(t, err)
@@ -109,131 +111,133 @@ func (f *fixture) buildHandlers(t *testing.T, config sessionhttp.Config) *sessio
 
 func key(t *testing.T) []byte {
 	t.Helper()
-	b := make([]byte, keySize)
-	_, err := rand.Read(b)
+	secret := make([]byte, keySize)
+	_, err := rand.Read(secret)
 	must(t, err)
-	return b
+	return secret
 }
 
-func (f *fixture) now() time.Time { return time.Unix(f.seconds.Load(), 0).UTC() }
+func (fixture *sessionFixture) now() time.Time { return time.Unix(fixture.seconds.Load(), 0).UTC() }
 
-func (f *fixture) advance(d time.Duration) { f.seconds.Add(int64(d / time.Second)) }
-
-func (f *fixture) seed(t *testing.T, makeUser func(string) postgresstoretest.User) (int64, session.LoginInput) {
-	t.Helper()
-	return f.seedWithPassword(t, makeUser, " "+rand.Text()+" ")
+func (fixture *sessionFixture) advance(duration time.Duration) {
+	fixture.seconds.Add(int64(duration / time.Second))
 }
 
-func (f *fixture) seedWithPassword(t *testing.T, makeUser func(string) postgresstoretest.User, plain string) (int64, session.LoginInput) {
+func (fixture *sessionFixture) seed(t *testing.T, makeUser func(string) postgresstoretest.User) (int64, session.LoginInput) {
 	t.Helper()
-	hash, err := f.passwords.Hash(t.Context(), plain)
+	return fixture.seedWithPassword(t, makeUser, " "+rand.Text()+" ")
+}
+
+func (fixture *sessionFixture) seedWithPassword(t *testing.T, makeUser func(string) postgresstoretest.User, plain string) (int64, session.LoginInput) {
+	t.Helper()
+	hash, err := fixture.passwords.Hash(t.Context(), plain)
 	must(t, err)
 	user := makeUser(hash)
-	return postgresstoretest.InsertUser(t, f.pool, user), session.LoginInput{Identifier: user.Username, Password: plain}
+	return postgresstoretest.InsertUser(t, fixture.pool, user), session.LoginInput{Identifier: user.Username, Password: plain}
 }
 
-func verifiedFixture(t *testing.T) (*fixture, int64, session.LoginInput) {
+func verifiedFixture(t *testing.T) (*sessionFixture, int64, session.LoginInput) {
 	t.Helper()
-	f := newFixture(t, sessionhttp.Config{})
-	id, input := f.seed(t, mocks.Verified)
-	return f, id, input
+	fixture := newFixture(t, sessionhttp.Config{})
+	userID, input := fixture.seed(t, mocks.Verified)
+	return fixture, userID, input
 }
 
-func (f *fixture) newClient(t *testing.T) *http.Client {
+func (fixture *sessionFixture) newClient(t *testing.T) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	must(t, err)
-	return &http.Client{Transport: f.server.Client().Transport, Jar: jar}
+	return &http.Client{Transport: fixture.server.Client().Transport, Jar: jar}
 }
 
-func (f *fixture) protected(w http.ResponseWriter, r *http.Request) {
-	f.calls.Add(1)
-	id, ok := sessionhttp.UserID(r.Context())
+func (fixture *sessionFixture) protected(writer http.ResponseWriter, request *http.Request) {
+	fixture.calls.Add(1)
+	userID, ok := sessionhttp.UserID(request.Context())
 	if !ok {
-		w.WriteHeader(http.StatusInternalServerError)
+		writer.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	io.WriteString(w, strconv.FormatInt(id, userIDBase))
+	io.WriteString(writer, strconv.FormatInt(userID, userIDBase))
 }
 
-func (f *fixture) exec(t *testing.T, query string, args ...any) {
+func (fixture *sessionFixture) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
-	if _, err := f.pool.Exec(t.Context(), query, args...); err != nil {
+	if _, err := fixture.pool.Exec(t.Context(), query, args...); err != nil {
 		t.Fatalf("fixture query failed: %T", err)
 	}
 }
 
-func sendRequest(t *testing.T, client *http.Client, req *http.Request) response {
+func sendRequest(t *testing.T, client *http.Client, request *http.Request) response {
 	t.Helper()
-	res, err := client.Do(req)
+	httpResponse, err := client.Do(request)
 	must(t, err)
-	body, readErr := io.ReadAll(res.Body)
-	closeErr := res.Body.Close()
+	body, readErr := io.ReadAll(httpResponse.Body)
+	closeErr := httpResponse.Body.Close()
 	must(t, readErr)
 	must(t, closeErr)
-	return response{res.StatusCode, res.Header.Clone(), body}
+	return response{httpResponse.StatusCode, httpResponse.Header.Clone(), body}
 }
 
-func serveRequest(handler http.Handler, req *http.Request) response {
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	return response{w.Code, w.Header().Clone(), w.Body.Bytes()}
+func serveRequest(handler http.Handler, request *http.Request) response {
+	writer := httptest.NewRecorder()
+	handler.ServeHTTP(writer, request)
+	return response{writer.Code, writer.Header().Clone(), writer.Body.Bytes()}
 }
 
-func request(t *testing.T, f *fixture, method, path, body string) *http.Request {
+func newRequest(t *testing.T, fixture *sessionFixture, method, path, body string) *http.Request {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, f.server.URL+path, strings.NewReader(body))
+	request, err := http.NewRequestWithContext(t.Context(), method, fixture.server.URL+path, strings.NewReader(body))
 	must(t, err)
 	if method == http.MethodPost {
-		req.Header.Set(contentType, jsonType)
+		request.Header.Set(contentType, jsonType)
 	}
-	return req
+	return request
 }
 
 func credentials(t *testing.T, input session.LoginInput) string {
 	t.Helper()
-	b, err := json.Marshal(map[string]any{"identifier": input.Identifier, "password": input.Password, "remember": input.Remember})
+	encoded, err := json.Marshal(map[string]any{"identifier": input.Identifier, "password": input.Password, "remember": input.Remember})
 	must(t, err)
-	return string(b)
+	return string(encoded)
 }
 
-func login(t *testing.T, f *fixture, client *http.Client, input session.LoginInput) response {
+func login(t *testing.T, fixture *sessionFixture, client *http.Client, input session.LoginInput) response {
 	t.Helper()
-	return sendRequest(t, client, request(t, f, http.MethodPost, loginPath, credentials(t, input)))
+	return sendRequest(t, client, newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)))
 }
 
-func (f *fixture) withCookie(t *testing.T, path, name, value string) *http.Request {
+func (fixture *sessionFixture) withCookie(t *testing.T, path, name, value string) *http.Request {
 	t.Helper()
 	method := http.MethodPost
 	if path == protectedPath {
 		method = http.MethodGet
 	}
-	req := request(t, f, method, path, "")
+	request := newRequest(t, fixture, method, path, "")
 	if value != "" {
-		req.AddCookie(&http.Cookie{Name: name, Value: value})
+		request.AddCookie(&http.Cookie{Name: name, Value: value})
 	}
-	return req
+	return request
 }
 
-func (f *fixture) postWithRefreshToken(t *testing.T, path, token string) response {
+func (fixture *sessionFixture) postWithRefreshToken(t *testing.T, path, token string) response {
 	t.Helper()
-	return sendRequest(t, f.server.Client(), f.withCookie(t, path, refreshName, token))
+	return sendRequest(t, fixture.server.Client(), fixture.withCookie(t, path, refreshName, token))
 }
 
-func (f *fixture) startSession(t *testing.T, id int64, input session.LoginInput) sessionTokens {
+func (fixture *sessionFixture) startSession(t *testing.T, userID int64, input session.LoginInput) sessionTokens {
 	t.Helper()
-	return f.wantSessionGrant(t, login(t, f, f.newClient(t), input), id)
+	return fixture.wantSessionGrant(t, login(t, fixture, fixture.newClient(t), input), userID)
 }
 
-func (f *fixture) post(t *testing.T, path string) response {
+func (fixture *sessionFixture) post(t *testing.T, path string) response {
 	t.Helper()
-	return sendRequest(t, f.client, request(t, f, http.MethodPost, path, ""))
+	return sendRequest(t, fixture.client, newRequest(t, fixture, http.MethodPost, path, ""))
 }
 
-func (f *fixture) closedPool(t *testing.T) func(error) bool {
+func (fixture *sessionFixture) closedPool(t *testing.T) func(error) bool {
 	t.Helper()
-	f.pool.Close()
-	_, cause := f.pool.Acquire(t.Context())
+	fixture.pool.Close()
+	_, cause := fixture.pool.Acquire(t.Context())
 	if cause == nil {
 		t.Fatal("closed pool accepted acquisition")
 	}
@@ -245,14 +249,14 @@ type cancelOnStatus struct {
 	cancel context.CancelFunc
 }
 
-func (w cancelOnStatus) WriteHeader(status int) {
-	w.cancel()
-	w.ResponseRecorder.WriteHeader(status)
+func (writer cancelOnStatus) WriteHeader(status int) {
+	writer.cancel()
+	writer.ResponseRecorder.WriteHeader(status)
 }
 
-func (f *fixture) seedOther(t *testing.T) (int64, session.LoginInput) {
+func (fixture *sessionFixture) seedOther(t *testing.T) (int64, session.LoginInput) {
 	t.Helper()
-	return f.seed(t, func(hash string) postgresstoretest.User {
+	return fixture.seed(t, func(hash string) postgresstoretest.User {
 		user := mocks.Verified(hash)
 		user.Username = "other"
 		user.Email = "other@example.test"
@@ -260,141 +264,135 @@ func (f *fixture) seedOther(t *testing.T) (int64, session.LoginInput) {
 	})
 }
 
-type logoutStore struct {
+type countingStore struct {
 	session.Store
-	limit        bool
-	transactions int
+	transactions atomic.Int64
 }
 
-func (s *logoutStore) InTransaction(ctx context.Context, work func(session.Tx) error) error {
-	if s.limit {
-		s.transactions++
-		if s.transactions > 1 {
-			return errors.New("repeated logout transaction")
-		}
-	}
-	return s.Store.InTransaction(ctx, work)
+func (store *countingStore) InTransaction(ctx context.Context, work func(session.Tx) error) error {
+	store.transactions.Add(1)
+	return store.Store.InTransaction(ctx, work)
 }
 
 const parentKey = "userID"
 
 type parentContext struct {
 	context.Context
-	id int64
+	value int64
 }
 
-func (p parentContext) Value(key any) any {
+func (parent parentContext) Value(key any) any {
 	if key == parentKey {
-		return p.id
+		return parent.value
 	}
-	return p.Context.Value(key)
+	return parent.Context.Value(key)
 }
 
 type failingBody struct {
 	read bool
 }
 
-func (b *failingBody) Read([]byte) (int, error) {
-	b.read = true
+func (body *failingBody) Read([]byte) (int, error) {
+	body.read = true
 	return 0, io.ErrUnexpectedEOF
 }
 
-func (f *fixture) attemptLogin(t *testing.T, input session.LoginInput) response {
+func (fixture *sessionFixture) attemptLogin(t *testing.T, input session.LoginInput) response {
 	t.Helper()
-	return serveRequest(f.handlers.Login(), request(t, f, http.MethodPost, loginPath, credentials(t, input)))
+	return serveRequest(fixture.handlers.Login(), newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)))
 }
 
-func signedInFixture(t *testing.T) (*fixture, int64, sessionTokens) {
+func signedInFixture(t *testing.T) (*sessionFixture, int64, sessionTokens) {
 	t.Helper()
-	f, id, input := verifiedFixture(t)
-	return f, id, f.startSession(t, id, input)
+	fixture, userID, input := verifiedFixture(t)
+	return fixture, userID, fixture.startSession(t, userID, input)
 }
 
-func (f *fixture) otherSession(t *testing.T) (int64, sessionTokens) {
+func (fixture *sessionFixture) otherSession(t *testing.T) (int64, sessionTokens) {
 	t.Helper()
-	id, input := f.seedOther(t)
-	return id, f.startSession(t, id, input)
+	userID, input := fixture.seedOther(t)
+	return userID, fixture.startSession(t, userID, input)
 }
 
-func (f *fixture) logoutRequest(t *testing.T, token string, extra ...string) *http.Request {
+func (fixture *sessionFixture) logoutRequest(t *testing.T, token string, extra ...string) *http.Request {
 	t.Helper()
-	req := f.withCookie(t, logout, refreshName, token)
+	request := fixture.withCookie(t, logout, refreshName, token)
 	for _, value := range extra {
-		req.AddCookie(&http.Cookie{Name: refreshName, Value: value})
+		request.AddCookie(&http.Cookie{Name: refreshName, Value: value})
 	}
-	return req
+	return request
 }
 
-func (f *fixture) distinctLogoutRequest(t *testing.T, token string, count int) *http.Request {
+func (fixture *sessionFixture) distinctLogoutRequest(t *testing.T, token string, count int) *http.Request {
 	t.Helper()
-	req := f.logoutRequest(t, token, "")
+	request := fixture.logoutRequest(t, token, "")
 	for i := 1; i < count; i++ {
-		req.AddCookie(&http.Cookie{Name: refreshName, Value: rand.Text()})
+		request.AddCookie(&http.Cookie{Name: refreshName, Value: rand.Text()})
 	}
-	return req
+	return request
 }
 
 type requestKey struct{}
 
-func (f *fixture) failingLogin(t *testing.T) *http.Request {
+func (fixture *sessionFixture) failingLogin(t *testing.T) *http.Request {
 	t.Helper()
-	req := request(t, f, http.MethodPost, loginPath, "")
-	req.Body = io.NopCloser(new(failingBody))
-	return req
+	request := newRequest(t, fixture, http.MethodPost, loginPath, "")
+	request.Body = io.NopCloser(new(failingBody))
+	return request
 }
 
-func (f *fixture) withoutErrorCallback(t *testing.T) *sessionhttp.Handlers {
+func (fixture *sessionFixture) withoutErrorCallback(t *testing.T) *sessionhttp.Handlers {
 	t.Helper()
 	handlers, err := sessionhttp.NewHandlers(sessionhttp.Config{
-		Sessions: f.sessions, RefreshPath: refreshPath,
-		Logger: slog.New(slog.NewJSONHandler(&f.logs, nil)),
+		Sessions: fixture.sessions, RefreshPath: refreshPath,
+		Logger: slog.New(slog.NewJSONHandler(&fixture.logs, nil)),
 	})
 	must(t, err)
 	return handlers
 }
 
-func (f *fixture) authenticatedRequest(t *testing.T, path string) *http.Request {
+func (fixture *sessionFixture) authenticatedRequest(t *testing.T, path string) *http.Request {
 	t.Helper()
-	id, input := f.seed(t, mocks.Verified)
-	tokens := f.startSession(t, id, input)
+	userID, input := fixture.seed(t, mocks.Verified)
+	tokens := fixture.startSession(t, userID, input)
 	switch path {
 	case loginPath:
-		return request(t, f, http.MethodPost, loginPath, credentials(t, input))
+		return newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input))
 	case protectedPath, logoutAll:
-		return f.withCookie(t, path, accessName, tokens.access)
+		return fixture.withCookie(t, path, accessName, tokens.access)
 	default:
-		return f.withCookie(t, path, refreshName, tokens.refreshToken)
+		return fixture.withCookie(t, path, refreshName, tokens.refreshToken)
 	}
 }
 
-func (f *fixture) withRoute(req *http.Request, route string) *http.Request {
-	f.resetReports()
-	return req.WithContext(context.WithValue(req.Context(), requestKey{}, route))
+func (fixture *sessionFixture) withRoute(request *http.Request, route string) *http.Request {
+	fixture.resetReports()
+	return request.WithContext(context.WithValue(request.Context(), requestKey{}, route))
 }
 
-func (f *fixture) cancelledRequests(t *testing.T) map[string]*http.Request {
+func (fixture *sessionFixture) closedPoolRequests(t *testing.T) map[string]*http.Request {
 	t.Helper()
-	id, input := f.seed(t, mocks.Verified)
-	tokens := f.startSession(t, id, input)
+	userID, input := fixture.seed(t, mocks.Verified)
+	tokens := fixture.startSession(t, userID, input)
 	requests := map[string]*http.Request{
-		"body read": f.failingLogin(t),
-		"login":     request(t, f, http.MethodPost, loginPath, credentials(t, input)),
-		"lookup":    f.withCookie(t, protectedPath, accessName, tokens.access),
+		"body read": fixture.failingLogin(t),
+		"login":     newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)),
+		"lookup":    fixture.withCookie(t, protectedPath, accessName, tokens.access),
 	}
-	f.pool.Close()
+	fixture.pool.Close()
 	return requests
 }
 
-func (f *fixture) replayRequest(t *testing.T, id int64, token string) (*http.Request, cancelOnStatus) {
+func (fixture *sessionFixture) replayRequest(t *testing.T, userID int64, token string) (*http.Request, cancelOnStatus) {
 	t.Helper()
-	f.wantRenewable(t, token, id)
-	f.exec(t, mocks.BlockTokenRevocation)
-	f.resetReports()
-	req := f.withCookie(t, refresh, refreshName, token)
-	parent := context.WithValue(req.Context(), requestKey{}, id)
+	fixture.wantRenewable(t, token, userID)
+	fixture.exec(t, mocks.BlockTokenRevocation)
+	fixture.resetReports()
+	request := fixture.withCookie(t, refresh, refreshName, token)
+	parent := context.WithValue(request.Context(), requestKey{}, userID)
 	ctx, cancel := context.WithCancel(parent)
 	t.Cleanup(cancel)
-	return req.WithContext(ctx), cancelOnStatus{httptest.NewRecorder(), cancel}
+	return request.WithContext(ctx), cancelOnStatus{httptest.NewRecorder(), cancel}
 }
 
 func defaultHandlers(t *testing.T) *sessionhttp.Handlers {
@@ -420,145 +418,119 @@ func mountPanic(mount func() http.Handler) (value any) {
 	return nil
 }
 
-func (f *fixture) serveAccessRequest(req *http.Request) response {
-	f.resetReports()
-	return serveRequest(f.server.Config.Handler, req)
+func (fixture *sessionFixture) sessionWithCookies(t *testing.T, userID int64, input session.LoginInput, config sessionhttp.Config) sessionTokens {
+	t.Helper()
+	signedIn := login(t, fixture, fixture.newClient(t), input)
+	return fixture.wantCookieGrant(t, signedIn, userID, config, time.Time{})
 }
 
-func (f *fixture) customAccessRequest(t *testing.T, id int64, token string) (http.Handler, *http.Request, *int) {
+func (fixture *sessionFixture) crossSiteRequest(t *testing.T, path, body string) *http.Request {
 	t.Helper()
-	const customName = "sid"
-	custom := f.buildHandlers(t, sessionhttp.Config{AccessCookieName: customName})
-
-	customReq := f.withCookie(t, protectedPath, customName, token)
-	parent := parentContext{customReq.Context(), id + 1}
-	customReq = customReq.WithContext(parent)
-	calls := 0
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Helper()
-		calls++
-		owner, ok := sessionhttp.UserID(r.Context())
-		if !ok || owner != id || r.Context().Value(parentKey) != id+1 {
-			t.Fatal("lost verified ID or parent value")
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-
-	return custom.RequireUser(next), customReq, &calls
-}
-
-func (f *fixture) sessionWithCookies(t *testing.T, id int64, input session.LoginInput, config sessionhttp.Config) sessionTokens {
-	t.Helper()
-	signedIn := login(t, f, f.newClient(t), input)
-	return f.wantCookieGrant(t, signedIn, id, config, time.Time{})
-}
-
-func (f *fixture) crossSiteRequest(t *testing.T, path, body string) *http.Request {
-	t.Helper()
-	req := request(t, f, http.MethodPost, path, body)
-	req.Header.Set(fetchSite, "cross-site")
+	request := newRequest(t, fixture, http.MethodPost, path, body)
+	request.Header.Set(fetchSite, "cross-site")
 	if path == logoutAll {
-		req.Header.Del(contentType)
+		request.Header.Del(contentType)
 	}
-	for _, cookie := range f.client.Jar.Cookies(req.URL) {
-		req.AddCookie(cookie)
+	for _, cookie := range fixture.client.Jar.Cookies(request.URL) {
+		request.AddCookie(cookie)
 	}
-	return req
+	return request
 }
 
-func (f *fixture) trustedRequest(t *testing.T, path, body string) *http.Request {
+func (fixture *sessionFixture) trustedRequest(t *testing.T, path, body string) *http.Request {
 	t.Helper()
-	req := request(t, f, http.MethodPost, path, body)
-	req.Header.Set("Origin", trusted)
-	req.Header.Set(fetchSite, "cross-site")
-	return req
+	request := newRequest(t, fixture, http.MethodPost, path, body)
+	request.Header.Set("Origin", trusted)
+	request.Header.Set(fetchSite, "cross-site")
+	return request
 }
 
-func browserFixture(t *testing.T) (*fixture, session.LoginInput) {
+func browserFixture(t *testing.T) (*sessionFixture, session.LoginInput) {
 	t.Helper()
-	f, id, input := verifiedFixture(t)
-	f.wantSessionGrant(t, login(t, f, f.client, input), id)
-	return f, input
+	fixture, userID, input := verifiedFixture(t)
+	fixture.wantSessionGrant(t, login(t, fixture, fixture.client, input), userID)
+	return fixture, input
 }
 
-func (f *fixture) charsetRequest(t *testing.T, path string, id int64, input session.LoginInput) (*http.Request, *failingBody) {
+func (fixture *sessionFixture) charsetRequest(t *testing.T, path string) (*http.Request, *failingBody) {
 	t.Helper()
-	req := request(t, f, http.MethodPost, path, credentials(t, input))
-	req.Header.Set(contentType, jsonType+"; charset=utf-8")
+	request := newRequest(t, fixture, http.MethodPost, path, "")
+	request.Header.Set(contentType, jsonWithCharset)
 	body := new(failingBody)
-	if path != loginPath {
-		req.Body = io.NopCloser(body)
-	}
-	if path == logoutAll {
-		tokens := f.startSession(t, id, input)
-		req.AddCookie(&http.Cookie{Name: accessName, Value: tokens.access})
-	}
-
-	return req, body
+	request.Body = io.NopCloser(body)
+	return request, body
 }
 
-func (f *fixture) unsupportedRequest(t *testing.T, path, media string, input session.LoginInput) *http.Request {
+type recordingHandler struct {
+	calls       int
+	userID      int64
+	hasUser     bool
+	parentValue any
+}
+
+func (handler *recordingHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	handler.calls++
+	handler.userID, handler.hasUser = sessionhttp.UserID(request.Context())
+	handler.parentValue = request.Context().Value(parentKey)
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (fixture *sessionFixture) unsupportedRequest(t *testing.T, path, media string, input session.LoginInput) *http.Request {
 	t.Helper()
 	body := ""
 	if path == loginPath {
 		body = credentials(t, input)
 	}
-	req := request(t, f, http.MethodPost, path, body)
-	req.Header.Del(contentType)
+	request := newRequest(t, fixture, http.MethodPost, path, body)
+	request.Header.Del(contentType)
 	if media != "" {
-		req.Header.Set(contentType, media)
+		request.Header.Set(contentType, media)
 	}
 
-	return req
+	return request
 }
 
-func (f *fixture) paddedLogin(t *testing.T, limit int) (int64, string) {
+func (fixture *sessionFixture) paddedLogin(t *testing.T, limit int) (int64, string) {
 	t.Helper()
-	id, input := f.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, mocks.Verified)
 	valid := credentials(t, input)
-	return id, valid + strings.Repeat(" ", limit-len(valid))
+	return userID, valid + strings.Repeat(" ", limit-len(valid))
 }
 
-func twoSessions(t *testing.T) (*fixture, int64, sessionTokens, sessionTokens) {
+func twoSessions(t *testing.T) (*sessionFixture, int64, sessionTokens, sessionTokens) {
 	t.Helper()
-	f, id, input := verifiedFixture(t)
-	return f, id, f.startSession(t, id, input), f.startSession(t, id, input)
+	fixture, userID, input := verifiedFixture(t)
+	return fixture, userID, fixture.startSession(t, userID, input), fixture.startSession(t, userID, input)
 }
 
-func rememberedSession(t *testing.T) (*fixture, int64, sessionTokens, time.Time) {
+func rememberedSession(t *testing.T) (*sessionFixture, int64, sessionTokens, time.Time) {
 	t.Helper()
-	f, id, input := verifiedFixture(t)
+	fixture, userID, input := verifiedFixture(t)
 	input.Remember = true
-	expires := f.now().Add(rememberedLife)
-	signedIn := login(t, f, f.client, input)
-	return f, id, f.wantCookieGrant(t, signedIn, id, sessionhttp.Config{}, expires), expires
+	expires := fixture.now().Add(rememberedLife)
+	signedIn := login(t, fixture, fixture.client, input)
+	return fixture, userID, fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, expires), expires
 }
 
-func (f *fixture) logoutWithTransactionLimit(req *http.Request) response {
-	f.store.limit = true
-	defer func() { f.store.limit = false }()
-	return serveRequest(f.handlers.Logout(), req)
-}
-
-func trustedOriginFixture(t *testing.T) (*fixture, int64, session.LoginInput) {
+func trustedOriginFixture(t *testing.T) (*sessionFixture, int64, session.LoginInput) {
 	t.Helper()
 	origins := []string{trusted}
-	f := newFixture(t, sessionhttp.Config{TrustedOrigins: origins})
+	fixture := newFixture(t, sessionhttp.Config{TrustedOrigins: origins})
 	origins[0] = ""
-	id, input := f.seed(t, mocks.Verified)
-	return f, id, input
+	userID, input := fixture.seed(t, mocks.Verified)
+	return fixture, userID, input
 }
 
 type userSession struct {
-	id     int64
+	userID int64
 	tokens sessionTokens
 }
 
-func (f *fixture) twoUsers(t *testing.T, config sessionhttp.Config) (userSession, userSession) {
+func (fixture *sessionFixture) twoUsers(t *testing.T, config sessionhttp.Config) (userSession, userSession) {
 	t.Helper()
-	id, input := f.seed(t, mocks.Verified)
-	otherID, otherInput := f.seedOther(t)
-	first := f.sessionWithCookies(t, id, input, config)
-	second := f.sessionWithCookies(t, otherID, otherInput, config)
-	return userSession{id, first}, userSession{otherID, second}
+	userID, input := fixture.seed(t, mocks.Verified)
+	otherID, otherInput := fixture.seedOther(t)
+	first := fixture.sessionWithCookies(t, userID, input, config)
+	second := fixture.sessionWithCookies(t, otherID, otherInput, config)
+	return userSession{userID, first}, userSession{otherID, second}
 }

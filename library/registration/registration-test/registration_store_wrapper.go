@@ -38,84 +38,84 @@ const (
 	CreateStep       = "CreateUser"
 )
 
-func (s *Store) UsernameTaken(ctx context.Context, username string) (bool, error) {
-	s.CheckedUsername = true
-	return s.real.UsernameTaken(ctx, username)
+func (store *Store) UsernameTaken(ctx context.Context, username string) (bool, error) {
+	store.CheckedUsername = true
+	return store.real.UsernameTaken(ctx, username)
 }
 
-func (s *Store) InTransaction(ctx context.Context, work func(registration.Tx) error) error {
-	if err := s.pause(ctx, s.BeforeTransaction); err != nil {
+func (store *Store) InTransaction(ctx context.Context, work func(registration.Tx) error) error {
+	if err := store.pause(ctx, store.BeforeTransaction); err != nil {
 		return err
 	}
-	err := s.transactions.InTransaction(ctx, func(inner registration.Tx) error { return work(&tx{real: inner, gates: s}) })
-	if s.Done != nil {
+	err := store.transactions.InTransaction(ctx, func(inner registration.Tx) error { return work(&tx{real: inner, gates: store}) })
+	if store.Done != nil {
 		select {
-		case s.Done <- struct{}{}:
+		case store.Done <- struct{}{}:
 		case <-ctx.Done():
 		}
 	}
 	return err
 }
 
-func (s *Store) pause(ctx context.Context, hook func(context.Context) error) error {
+func (store *Store) pause(ctx context.Context, hook func(context.Context) error) error {
 	if hook == nil {
 		return nil
 	}
 	return hook(ctx)
 }
 
-func (s *Store) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
-	s.Limit = limit
-	if err := s.pause(ctx, s.BeforePurge); err != nil {
+func (store *Store) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
+	store.Limit = limit
+	if err := store.pause(ctx, store.BeforePurge); err != nil {
 		return 0, err
 	}
-	n, err := s.real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
+	deletedCount, err := store.real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
 	if err != nil {
 		return 0, err
 	}
-	return n, s.pause(ctx, s.AfterPurge)
+	return deletedCount, store.pause(ctx, store.AfterPurge)
 }
 
-func (x *tx) LockEmail(ctx context.Context, email string) (*registration.StoredUser, error) {
-	s := x.gates
-	s.Steps = append(s.Steps, EmailStep)
-	if err := s.pause(ctx, s.Before); err != nil {
+func (transaction *tx) LockEmail(ctx context.Context, email string) (*registration.StoredUser, error) {
+	store := transaction.gates
+	store.Steps = append(store.Steps, EmailStep)
+	if err := store.pause(ctx, store.Before); err != nil {
 		return nil, err
 	}
-	u, err := x.real.LockEmail(ctx, email)
+	user, err := transaction.real.LockEmail(ctx, email)
 	if err != nil {
 		return nil, err
 	}
-	return u, s.pause(ctx, s.After)
+	return user, store.pause(ctx, store.After)
 }
 
-func (x *tx) LockVerification(ctx context.Context, digest string) (*registration.StoredVerification, error) {
-	x.gates.Steps = append(x.gates.Steps, VerificationStep)
-	return x.real.LockVerification(ctx, digest)
+func (transaction *tx) LockVerification(ctx context.Context, digest string) (*registration.StoredVerification, error) {
+	transaction.gates.Steps = append(transaction.gates.Steps, VerificationStep)
+	return transaction.real.LockVerification(ctx, digest)
 }
 
-func (s *Store) MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error) {
-	return s.real.MarkAttempt(ctx, digest, limit)
+func (store *Store) MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error) {
+	return store.real.MarkAttempt(ctx, digest, limit)
 }
 
-func (x *tx) CreateUser(ctx context.Context, username, email, hash string, at time.Time) (int64, error) {
-	x.gates.Steps = append(x.gates.Steps, CreateStep)
-	return x.real.CreateUser(ctx, username, email, hash, at)
+func (transaction *tx) CreateUser(ctx context.Context, username, email, hash string, timestamp time.Time) (int64, error) {
+	transaction.gates.Steps = append(transaction.gates.Steps, CreateStep)
+	return transaction.real.CreateUser(ctx, username, email, hash, timestamp)
 }
 
-func (x *tx) MarkNotice(ctx context.Context, userID int64, at time.Time) error {
-	return x.real.MarkNotice(ctx, userID, at)
+func (transaction *tx) MarkNotice(ctx context.Context, userID int64, timestamp time.Time) error {
+	return transaction.real.MarkNotice(ctx, userID, timestamp)
 }
 
-func (x *tx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
-	return x.real.LastVerificationAt(ctx, email)
+func (transaction *tx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
+	return transaction.real.LastVerificationAt(ctx, email)
 }
 
-func (x *tx) InsertVerification(ctx context.Context, email, digest string, issuedAt, expiresAt time.Time) error {
-	return x.real.InsertVerification(ctx, email, digest, issuedAt, expiresAt)
+func (transaction *tx) InsertVerification(ctx context.Context, email, digest string, issuedAt, expiresAt time.Time) error {
+	return transaction.real.InsertVerification(ctx, email, digest, issuedAt, expiresAt)
 }
 
-func (x *tx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, at time.Time) error {
-	x.gates.Tokens = append(x.gates.Tokens, message.Token)
-	return x.real.Enqueue(ctx, message, sealedToken, at)
+func (transaction *tx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, timestamp time.Time) error {
+	transaction.gates.Tokens = append(transaction.gates.Tokens, message.Token)
+	return transaction.real.Enqueue(ctx, message, sealedToken, timestamp)
 }

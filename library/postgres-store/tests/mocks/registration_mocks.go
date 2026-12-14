@@ -3,10 +3,13 @@ package mocks
 import "time"
 
 const (
-	RegistrationUser  = "User"
-	RegistrationEmail = "user@example.com"
-	OtherUser         = "otherUser"
-	OtherEmail        = "other@example.com"
+	MixedEmail           = "User@Example.com"
+	RejectMailConstraint = "reject_registration_mail"
+	FreeName             = "freeName"
+	RegistrationUser     = "User"
+	RegistrationEmail    = "user@example.com"
+	OtherUser            = "otherUser"
+	OtherEmail           = "other@example.com"
 )
 
 const (
@@ -33,9 +36,9 @@ const (
 )
 
 func RegistrationTime() time.Time {
-	at, err := time.Parse(time.RFC3339Nano, registrationInstant)
+	registrationTime, err := time.Parse(time.RFC3339Nano, registrationInstant)
 	if err != nil {
 		panic(err)
 	}
-	return at
+	return registrationTime
 }

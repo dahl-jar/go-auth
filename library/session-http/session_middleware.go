@@ -12,52 +12,52 @@ const invalidAccessToken = "invalid access token"
 
 type userIDKey struct{}
 
-func (h *Handlers) guard(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := h.crossOrigin.Check(r); err != nil {
-			writeProblem(w, http.StatusForbidden, "Cross-origin request refused")
+func (handlers *Handlers) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if err := handlers.crossOrigin.Check(request); err != nil {
+			writeProblem(writer, http.StatusForbidden, "Cross-origin request refused")
 			return
 		}
 
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(writer, request)
 	})
 }
 
-func (h *Handlers) RequireUser(next http.Handler) http.Handler {
-	h.requireBuilt()
+func (handlers *Handlers) RequireUser(next http.Handler) http.Handler {
+	handlers.requireBuilt()
 	if next == nil {
 		panic("sessionhttp: nil next handler")
 	}
 
-	return h.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookies := r.CookiesNamed(h.config.AccessCookieName)
+	return handlers.guard(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		cookies := request.CookiesNamed(handlers.config.AccessCookieName)
 		if len(cookies) == 0 {
-			h.refuseAccess(w, r, "missing access cookie")
+			handlers.refuseAccess(writer, request, "missing access cookie")
 			return
 		}
 		if len(cookies) > 1 {
-			h.refuseAccess(w, r, invalidAccessToken)
+			handlers.refuseAccess(writer, request, invalidAccessToken)
 			return
 		}
 
-		userID, err := h.config.Sessions.CheckAccessToken(r.Context(), cookies[0].Value)
+		userID, err := handlers.config.Sessions.CheckAccessToken(request.Context(), cookies[0].Value)
 		if errors.Is(err, accesstoken.ErrInvalid) {
-			h.refuseAccess(w, r, invalidAccessToken)
+			handlers.refuseAccess(writer, request, invalidAccessToken)
 			return
 		}
 		if err != nil {
-			h.fail(w, r, "require_user", err)
+			handlers.fail(writer, request, "require_user", err)
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), userIDKey{}, userID)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		ctx := context.WithValue(request.Context(), userIDKey{}, userID)
+		next.ServeHTTP(writer, request.WithContext(ctx))
 	}))
 }
 
-func (h *Handlers) refuseAccess(w http.ResponseWriter, r *http.Request, reason string) {
-	h.config.Logger.DebugContext(r.Context(), "refused request", "reason", reason)
-	writeProblem(w, http.StatusUnauthorized, "Authentication required")
+func (handlers *Handlers) refuseAccess(writer http.ResponseWriter, request *http.Request, reason string) {
+	handlers.config.Logger.DebugContext(request.Context(), "refused request", "reason", reason)
+	writeProblem(writer, http.StatusUnauthorized, "Authentication required")
 }
 
 func UserID(ctx context.Context) (int64, bool) {

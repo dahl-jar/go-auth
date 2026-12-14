@@ -21,7 +21,7 @@ const (
 type Store interface {
 	MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error)
 	UsernameTaken(ctx context.Context, username string) (bool, error)
-	InTransaction(ctx context.Context, work func(tx registration.Tx) error) error
+	InTransaction(ctx context.Context, work func(transaction registration.Tx) error) error
 	DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error)
 }
 
@@ -35,19 +35,19 @@ type Config struct {
 	Logger                        *slog.Logger
 }
 
-func (c Config) validate() error {
+func (config Config) validate() error {
 	switch {
-	case c.Store == nil:
+	case config.Store == nil:
 		return errors.New("verification: missing registration store")
-	case c.Passwords == nil:
+	case config.Passwords == nil:
 		return errors.New("verification: missing password hasher")
-	case c.Policy == nil:
+	case config.Policy == nil:
 		return errors.New("verification: missing password policy")
-	case c.PurgeBatch < 1:
+	case config.PurgeBatch < 1:
 		return errors.New("verification: PurgeBatch requires at least one link")
-	case c.MaxVerifyAttempts < 1:
+	case config.MaxVerifyAttempts < 1:
 		return errors.New("verification: MaxVerifyAttempts requires at least one attempt")
-	case c.MaxVerifyAttempts > maxAttemptLimit:
+	case config.MaxVerifyAttempts > maxAttemptLimit:
 		return errors.New("verification: MaxVerifyAttempts exceeds 2147483646")
 	}
 	return nil
@@ -55,6 +55,6 @@ func (c Config) validate() error {
 
 var _ slog.LogValuer = Config{}
 
-func (c Config) LogValue() slog.Value {
+func (config Config) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
 }

@@ -17,20 +17,20 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 		change func(*sessionhttp.Config)
 		want   string
 	}{
-		{"should reject missing sessions", func(c *sessionhttp.Config) { c.Sessions = nil }, "sessionhttp: Sessions is required"},
-		{"should reject empty path", func(c *sessionhttp.Config) { c.RefreshPath = "" }, "sessionhttp: RefreshPath must start with /"},
-		{"should reject relative path", func(c *sessionhttp.Config) { c.RefreshPath = "relative" }, "sessionhttp: RefreshPath must start with /"},
-		{"should reject default mode", func(c *sessionhttp.Config) { c.SameSite = http.SameSiteDefaultMode }, "sessionhttp: SameSite must be Strict or Lax"},
-		{"should reject none mode", func(c *sessionhttp.Config) { c.SameSite = http.SameSiteNoneMode }, "sessionhttp: SameSite must be Strict or Lax"},
-		{"should reject negative limit", func(c *sessionhttp.Config) { c.MaxBodyBytes = -1 }, "sessionhttp: MaxBodyBytes must be non-negative"},
-		{"should reject invalid access name", func(c *sessionhttp.Config) { c.AccessCookieName = "bad name" }, "sessionhttp: AccessCookieName must be a valid cookie name"},
-		{"should reject invalid refresh name", func(c *sessionhttp.Config) { c.RefreshCookieName = "bad name" }, "sessionhttp: RefreshCookieName must be a valid cookie name"},
-		{"should reject default access collision", func(c *sessionhttp.Config) { c.RefreshCookieName = "__Host-access" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
-		{"should reject default refresh collision", func(c *sessionhttp.Config) { c.AccessCookieName = "__Secure-refresh" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
-		{"should reject exact host prefix", func(c *sessionhttp.Config) { c.RefreshCookieName = "__Host-" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
-		{"should reject mixed case host prefix", func(c *sessionhttp.Config) { c.RefreshCookieName = "__hOsT-refresh" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
-		{"should reject semicolon", func(c *sessionhttp.Config) { c.RefreshPath = "/sessions;path" }, "sessionhttp: RefreshPath contains an invalid cookie path byte"},
-		{"should reject invalid second origin", func(c *sessionhttp.Config) { c.TrustedOrigins = []string{trusted, trusted + "/path"} }, "sessionhttp: TrustedOrigins contains an invalid origin"},
+		{"should reject missing sessions", func(config *sessionhttp.Config) { config.Sessions = nil }, "sessionhttp: Sessions is required"},
+		{"should reject empty path", func(config *sessionhttp.Config) { config.RefreshPath = "" }, "sessionhttp: RefreshPath must start with /"},
+		{"should reject relative path", func(config *sessionhttp.Config) { config.RefreshPath = "relative" }, "sessionhttp: RefreshPath must start with /"},
+		{"should reject default mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteDefaultMode }, "sessionhttp: SameSite must be Strict or Lax"},
+		{"should reject none mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteNoneMode }, "sessionhttp: SameSite must be Strict or Lax"},
+		{"should reject negative limit", func(config *sessionhttp.Config) { config.MaxBodyBytes = -1 }, "sessionhttp: MaxBodyBytes must be non-negative"},
+		{"should reject invalid access name", func(config *sessionhttp.Config) { config.AccessCookieName = "bad name" }, "sessionhttp: AccessCookieName must be a valid cookie name"},
+		{"should reject invalid refresh name", func(config *sessionhttp.Config) { config.RefreshCookieName = "bad name" }, "sessionhttp: RefreshCookieName must be a valid cookie name"},
+		{"should reject default access collision", func(config *sessionhttp.Config) { config.RefreshCookieName = "__Host-access" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
+		{"should reject default refresh collision", func(config *sessionhttp.Config) { config.AccessCookieName = "__Secure-refresh" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
+		{"should reject exact host prefix", func(config *sessionhttp.Config) { config.RefreshCookieName = "__Host-" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
+		{"should reject mixed case host prefix", func(config *sessionhttp.Config) { config.RefreshCookieName = "__hOsT-refresh" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
+		{"should reject semicolon", func(config *sessionhttp.Config) { config.RefreshPath = "/sessions;path" }, "sessionhttp: RefreshPath contains an invalid cookie path byte"},
+		{"should reject invalid second origin", func(config *sessionhttp.Config) { config.TrustedOrigins = []string{trusted, trusted + "/path"} }, "sessionhttp: TrustedOrigins contains an invalid origin"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,9 +50,9 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 func TestShouldUseSessionDefaults(t *testing.T) {
 	logs := captureDefaultLogs(t)
 	handlers := defaultHandlers(t)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 
-	denied := serveRequest(handlers.RequireUser(http.NotFoundHandler()), req)
+	denied := serveRequest(handlers.RequireUser(http.NotFoundHandler()), request)
 
 	if denied.status != http.StatusUnauthorized || !strings.Contains(logs.String(), "missing access cookie") {
 		t.Errorf("missing cookie: status %d, default log %q, want 401 and refusal reason", denied.status, logs.String())

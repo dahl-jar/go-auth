@@ -17,55 +17,55 @@ const (
 	invalidGrantDetail = "Invalid credentials"
 )
 
-func (h *Handlers) Login() http.Handler {
-	h.requireBuilt()
-	login := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		input, ok := h.readLogin(w, r)
+func (handlers *Handlers) Login() http.Handler {
+	handlers.requireBuilt()
+	login := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		input, ok := handlers.readLogin(writer, request)
 		if !ok {
 			return
 		}
-		grant, err := h.config.Sessions.Login(r.Context(), input)
+		grant, err := handlers.config.Sessions.Login(request.Context(), input)
 		if errors.Is(err, session.ErrInvalidCredentials) || errors.Is(err, session.ErrEmailNotVerified) {
-			writeProblem(w, http.StatusUnauthorized, invalidGrantDetail)
+			writeProblem(writer, http.StatusUnauthorized, invalidGrantDetail)
 			return
 		}
 		if err != nil {
-			h.fail(w, r, loginRoute, err)
+			handlers.fail(writer, request, loginRoute, err)
 			return
 		}
-		h.writeGrant(w, grant)
+		handlers.writeGrant(writer, grant)
 	})
-	return h.guard(requireJSONPost(login))
+	return handlers.guard(requireJSONPost(login))
 }
 
-func (h *Handlers) Refresh() http.Handler {
-	h.requireBuilt()
-	refresh := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookies := r.CookiesNamed(h.config.RefreshCookieName)
+func (handlers *Handlers) Refresh() http.Handler {
+	handlers.requireBuilt()
+	refresh := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		cookies := request.CookiesNamed(handlers.config.RefreshCookieName)
 		if len(cookies) != 1 {
-			h.rejectRefresh(w)
+			handlers.rejectRefresh(writer)
 			return
 		}
-		grant, err := h.config.Sessions.Refresh(r.Context(), cookies[0].Value)
+		grant, err := handlers.config.Sessions.Refresh(request.Context(), cookies[0].Value)
 		if errors.Is(err, session.ErrInvalidRefreshToken) {
-			h.rejectRefresh(w)
+			handlers.rejectRefresh(writer)
 			if hasRevocationFailure(err) {
-				h.reportAlways(r, refreshRoute, err)
+				handlers.reportAlways(request, refreshRoute, err)
 			}
 			return
 		}
 		if err != nil {
-			h.fail(w, r, refreshRoute, err)
+			handlers.fail(writer, request, refreshRoute, err)
 			return
 		}
-		h.writeGrant(w, grant)
+		handlers.writeGrant(writer, grant)
 	})
-	return h.guard(requireJSONPost(refresh))
+	return handlers.guard(requireJSONPost(refresh))
 }
 
-func (h *Handlers) rejectRefresh(w http.ResponseWriter) {
-	h.clearCookies(w)
-	writeProblem(w, http.StatusUnauthorized, invalidGrantDetail)
+func (handlers *Handlers) rejectRefresh(writer http.ResponseWriter) {
+	handlers.clearCookies(writer)
+	writeProblem(writer, http.StatusUnauthorized, invalidGrantDetail)
 }
 
 func hasRevocationFailure(err error) bool {
@@ -76,58 +76,58 @@ func hasRevocationFailure(err error) bool {
 	return joined
 }
 
-func (h *Handlers) Logout() http.Handler {
-	h.requireBuilt()
-	logout := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func (handlers *Handlers) Logout() http.Handler {
+	handlers.requireBuilt()
+	logout := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		tokens := make([]string, 0, maxLogoutTokens)
-		for _, cookie := range r.CookiesNamed(h.config.RefreshCookieName) {
+		for _, cookie := range request.CookiesNamed(handlers.config.RefreshCookieName) {
 			if cookie.Value == "" || slices.Contains(tokens, cookie.Value) {
 				continue
 			}
 			tokens = append(tokens, cookie.Value)
 			if len(tokens) > maxLogoutTokens {
-				writeProblem(w, http.StatusBadRequest, "Too many refresh cookies")
+				writeProblem(writer, http.StatusBadRequest, "Too many refresh cookies")
 				return
 			}
 		}
 		for _, token := range tokens {
-			if err := h.config.Sessions.Logout(r.Context(), token); err != nil {
-				h.fail(w, r, "logout", err)
+			if err := handlers.config.Sessions.Logout(request.Context(), token); err != nil {
+				handlers.fail(writer, request, "logout", err)
 				return
 			}
 		}
-		h.finishLogout(w)
+		handlers.finishLogout(writer)
 	})
-	return h.guard(requireJSONPost(logout))
+	return handlers.guard(requireJSONPost(logout))
 }
 
-func (h *Handlers) LogoutAll() http.Handler {
-	h.requireBuilt()
-	logoutAll := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, ok := UserID(r.Context())
+func (handlers *Handlers) LogoutAll() http.Handler {
+	handlers.requireBuilt()
+	logoutAll := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		userID, ok := UserID(request.Context())
 		if !ok {
-			h.fail(w, r, logoutAllRoute, errors.New("missing user ID after RequireUser"))
+			handlers.fail(writer, request, logoutAllRoute, errors.New("missing user ID after RequireUser"))
 			return
 		}
-		err := h.config.Sessions.RevokeAll(r.Context(), id)
+		err := handlers.config.Sessions.RevokeAll(request.Context(), userID)
 		if err != nil {
-			h.fail(w, r, logoutAllRoute, err)
+			handlers.fail(writer, request, logoutAllRoute, err)
 			return
 		}
-		h.finishLogout(w)
+		handlers.finishLogout(writer)
 	})
-	return h.guard(requireJSONPost(h.RequireUser(logoutAll)))
+	return handlers.guard(requireJSONPost(handlers.RequireUser(logoutAll)))
 }
 
-func (h *Handlers) finishLogout(w http.ResponseWriter) {
-	h.clearCookies(w)
-	w.WriteHeader(http.StatusNoContent)
+func (handlers *Handlers) finishLogout(writer http.ResponseWriter) {
+	handlers.clearCookies(writer)
+	writer.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handlers) writeGrant(w http.ResponseWriter, grant session.Grant) {
-	h.setCookies(w, grant)
-	w.Header().Set(contentTypeHeader, jsonMediaType)
-	w.Header().Set(cacheControlHeader, sessionCachePolicy)
-	w.WriteHeader(http.StatusOK)
-	writeCommitted(w, fmt.Appendf(nil, `{"userId":%d}`, grant.UserID))
+func (handlers *Handlers) writeGrant(writer http.ResponseWriter, grant session.Grant) {
+	handlers.setCookies(writer, grant)
+	writer.Header().Set(contentTypeHeader, jsonMediaType)
+	writer.Header().Set(cacheControlHeader, sessionCachePolicy)
+	writer.WriteHeader(http.StatusOK)
+	writeCommitted(writer, fmt.Appendf(nil, `{"userId":%d}`, grant.UserID))
 }

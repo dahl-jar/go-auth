@@ -35,128 +35,130 @@ type (
 	}
 )
 
-func (f *Fixture) Read(t *testing.T) Snapshot {
+func (fixture *Fixture) Read(t *testing.T) Snapshot {
 	t.Helper()
 	var state Snapshot
-	accounts, err := f.Pool.Query(t.Context(), ReadAccounts)
+	accounts, err := fixture.Pool.Query(t.Context(), ReadAccounts)
 	Must(t, err)
 	defer accounts.Close()
 	for accounts.Next() {
-		var u Account
-		Must(t, accounts.Scan(&u.ID, &u.Username, &u.Email, &u.Hash, &u.Version, &u.Created, &u.Verified, &u.Deleted, &u.Notice))
-		state.Users = append(state.Users, u)
+		var user Account
+		Must(t, accounts.Scan(&user.ID, &user.Username, &user.Email, &user.Hash, &user.Version, &user.Created, &user.Verified, &user.Deleted, &user.Notice))
+		state.Users = append(state.Users, user)
 	}
 	Must(t, accounts.Err())
 	accounts.Close()
-	links, err := f.Pool.Query(t.Context(), ReadTokens)
+	links, err := fixture.Pool.Query(t.Context(), ReadTokens)
 	Must(t, err)
 	defer links.Close()
 	for links.Next() {
-		var v Token
-		Must(t, links.Scan(&v.Email, &v.Digest, &v.Issued, &v.Expires, &v.Attempts))
-		state.Tokens = append(state.Tokens, v)
+		var token Token
+		Must(t, links.Scan(&token.Email, &token.Digest, &token.Issued, &token.Expires, &token.Attempts))
+		state.Tokens = append(state.Tokens, token)
 	}
 	Must(t, links.Err())
 	links.Close()
-	state.Mail = postgresstoretest.ReadOutboxRows(t, f.Pool)
+	state.Mail = postgresstoretest.ReadOutboxRows(t, fixture.Pool)
 	return state
 }
 
-func (f *Fixture) Exec(t *testing.T, q string, args ...any) {
+func (fixture *Fixture) Exec(t *testing.T, query string, arguments ...any) {
 	t.Helper()
-	tag, err := f.Pool.Exec(t.Context(), q, args...)
+	tag, err := fixture.Pool.Exec(t.Context(), query, arguments...)
 	Must(t, err)
-	if q == DeleteAccount && tag.RowsAffected() != 1 {
+	if query == DeleteAccount && tag.RowsAffected() != 1 {
 		t.Fatalf("setup affected %d rows", tag.RowsAffected())
 	}
 }
 
-func instant(a, b *time.Time) bool { return a == b || a != nil && b != nil && a.Equal(*b) }
-
-func equalUser(a, b Account) bool {
-	return a.ID == b.ID && a.Username == b.Username && a.Email == b.Email && a.Hash == b.Hash && a.Version == b.Version && a.Created.Equal(b.Created) && instant(a.Verified, b.Verified) && instant(a.Deleted, b.Deleted) && instant(a.Notice, b.Notice)
+func instant(first, second *time.Time) bool {
+	return first == second || first != nil && second != nil && first.Equal(*second)
 }
 
-func equalToken(a, b Token) bool {
-	return a.Email == b.Email && a.Digest == b.Digest && a.Issued.Equal(b.Issued) && a.Expires.Equal(b.Expires) && a.Attempts == b.Attempts
+func equalUser(first, second Account) bool {
+	return first.ID == second.ID && first.Username == second.Username && first.Email == second.Email && first.Hash == second.Hash && first.Version == second.Version && first.Created.Equal(second.Created) && instant(first.Verified, second.Verified) && instant(first.Deleted, second.Deleted) && instant(first.Notice, second.Notice)
 }
 
-func equalMail(a, b Row) bool {
-	return a.ID == b.ID && a.Kind == b.Kind && a.Recipient == b.Recipient && (a.SealedToken == nil) == (b.SealedToken == nil) && bytes.Equal(a.SealedToken, b.SealedToken) && a.ExpiresAt.Equal(b.ExpiresAt) && a.AttemptCount == b.AttemptCount && a.NextAttemptAt.Equal(b.NextAttemptAt) && a.CreatedAt.Equal(b.CreatedAt)
+func equalToken(first, second Token) bool {
+	return first.Email == second.Email && first.Digest == second.Digest && first.Issued.Equal(second.Issued) && first.Expires.Equal(second.Expires) && first.Attempts == second.Attempts
 }
 
-func (s Snapshot) Matches(t *testing.T, want Snapshot) {
+func equalMail(first, second Row) bool {
+	return first.ID == second.ID && first.Kind == second.Kind && first.Recipient == second.Recipient && (first.SealedToken == nil) == (second.SealedToken == nil) && bytes.Equal(first.SealedToken, second.SealedToken) && first.ExpiresAt.Equal(second.ExpiresAt) && first.AttemptCount == second.AttemptCount && first.NextAttemptAt.Equal(second.NextAttemptAt) && first.CreatedAt.Equal(second.CreatedAt)
+}
+
+func (snapshot Snapshot) Matches(t *testing.T, want Snapshot) {
 	t.Helper()
-	if !slices.EqualFunc(s.Users, want.Users, equalUser) {
-		t.Fatalf("accounts differ: got %d, want %d", len(s.Users), len(want.Users))
+	if !slices.EqualFunc(snapshot.Users, want.Users, equalUser) {
+		t.Fatalf("accounts differ: got %d, want %d", len(snapshot.Users), len(want.Users))
 	}
-	if !slices.EqualFunc(s.Tokens, want.Tokens, equalToken) {
-		t.Fatalf("tokens differ: got %d, want %d", len(s.Tokens), len(want.Tokens))
+	if !slices.EqualFunc(snapshot.Tokens, want.Tokens, equalToken) {
+		t.Fatalf("tokens differ: got %d, want %d", len(snapshot.Tokens), len(want.Tokens))
 	}
-	if !slices.EqualFunc(s.Mail, want.Mail, equalMail) {
-		t.Fatalf("messages differ: got %d, want %d", len(s.Mail), len(want.Mail))
+	if !slices.EqualFunc(snapshot.Mail, want.Mail, equalMail) {
+		t.Fatalf("messages differ: got %d, want %d", len(snapshot.Mail), len(want.Mail))
 	}
 }
 
-func (s Snapshot) User(t *testing.T, address string) Account {
+func (snapshot Snapshot) User(t *testing.T, address string) Account {
 	t.Helper()
-	for _, u := range s.Users {
-		if u.Email == strings.ToLower(address) {
-			return u
+	for _, user := range snapshot.Users {
+		if user.Email == strings.ToLower(address) {
+			return user
 		}
 	}
 	t.Fatal("missing account")
 	return Account{}
 }
 
-func (f *Fixture) Credentials(t *testing.T, u Account, in Input) {
+func (fixture *Fixture) Credentials(t *testing.T, user Account, input Input) {
 	t.Helper()
-	if u.ID < 1 || u.Username != in.Username || u.Email != strings.ToLower(in.Email) {
+	if user.ID < 1 || user.Username != input.Username || user.Email != strings.ToLower(input.Email) {
 		t.Fatal("wrong account identity")
 	}
-	match, err := f.Verification.Passwords.Verify(t.Context(), in.Password, u.Hash)
+	match, err := fixture.Verification.Passwords.Verify(t.Context(), input.Password, user.Hash)
 	Must(t, err)
 	if !match.Matches {
 		t.Fatal("wrong password hash")
 	}
 }
 
-func (f *Fixture) lifetime() time.Duration {
-	if f.Signup.TokenLifetime != 0 {
-		return f.Signup.TokenLifetime
+func (fixture *Fixture) lifetime() time.Duration {
+	if fixture.Signup.TokenLifetime != 0 {
+		return fixture.Signup.TokenLifetime
 	}
 	return Day
 }
 
-func (f *Fixture) Raw(t *testing.T, m Row) string {
+func (fixture *Fixture) Raw(t *testing.T, mail Row) string {
 	t.Helper()
-	if len(m.SealedToken) == 0 {
+	if len(mail.SealedToken) == 0 {
 		t.Fatal("missing sealed token")
 	}
-	sealer, err := opaquetoken.NewSealer(f.Signup.TokenSealKeys)
+	sealer, err := opaquetoken.NewSealer(fixture.Signup.TokenSealKeys)
 	Must(t, err)
-	message := outbox.Message{Kind: m.Kind, Recipient: m.Recipient}
-	raw, err := sealer.Open(m.SealedToken, message.TokenBinding())
+	message := outbox.Message{Kind: mail.Kind, Recipient: mail.Recipient}
+	tokenValue, err := sealer.Open(mail.SealedToken, message.TokenBinding())
 	Must(t, err)
-	return raw
+	return tokenValue
 }
 
-func (got Snapshot) NewMail(t *testing.T, before Snapshot, retained int) Row {
+func (snapshot Snapshot) NewMail(t *testing.T, before Snapshot, retained int) Row {
 	t.Helper()
-	if len(got.Mail) != retained+1 || len(before.Mail) != retained {
+	if len(snapshot.Mail) != retained+1 || len(before.Mail) != retained {
 		t.Fatal("wrong message count")
 	}
 	var added Row
-	for _, m := range got.Mail {
-		i := slices.IndexFunc(before.Mail, func(old Row) bool { return old.ID == m.ID })
+	for _, mail := range snapshot.Mail {
+		i := slices.IndexFunc(before.Mail, func(old Row) bool { return old.ID == mail.ID })
 		if i < 0 {
-			if added.ID != 0 || m.ID < 1 {
+			if added.ID != 0 || mail.ID < 1 {
 				t.Fatal("unexpected new message ID")
 			}
-			added = m
+			added = mail
 			continue
 		}
-		if !equalMail(m, before.Mail[i]) {
+		if !equalMail(mail, before.Mail[i]) {
 			t.Fatal("changed earlier mail")
 		}
 	}
@@ -169,99 +171,99 @@ func (got Snapshot) NewMail(t *testing.T, before Snapshot, retained int) Row {
 	return added
 }
 
-func (before Snapshot) checkCiphertext(t *testing.T, added Row) {
+func (snapshot Snapshot) checkCiphertext(t *testing.T, added Row) {
 	t.Helper()
 	if len(added.SealedToken) == 0 {
 		t.Fatal("missing verification ciphertext")
 	}
-	for _, old := range before.Mail {
+	for _, old := range snapshot.Mail {
 		if bytes.Equal(old.SealedToken, added.SealedToken) {
 			t.Fatal("reused verification ciphertext")
 		}
 	}
 }
 
-func (f *Fixture) Issuance(t *testing.T, before Snapshot, in Input) Snapshot {
+func (fixture *Fixture) Issuance(t *testing.T, before Snapshot, input Input) Snapshot {
 	t.Helper()
-	got := f.Read(t)
-	m := got.NewMail(t, before, len(before.Mail))
-	raw := f.Raw(t, m)
-	h, err := opaquetoken.NewHasher(f.Signup.TokenHashKey)
+	actual := fixture.Read(t)
+	mail := actual.NewMail(t, before, len(before.Mail))
+	tokenValue := fixture.Raw(t, mail)
+	hasher, err := opaquetoken.NewHasher(fixture.Signup.TokenHashKey)
 	Must(t, err)
-	at := f.Now.Truncate(time.Microsecond)
-	expires := at.Add(f.lifetime())
-	email := strings.ToLower(in.Email)
+	timestamp := fixture.Now.Truncate(time.Microsecond)
+	expires := timestamp.Add(fixture.lifetime())
+	email := strings.ToLower(input.Email)
 	want := before
-	digest := h.Digest(raw)
+	digest := hasher.Digest(tokenValue)
 	for _, old := range before.Tokens {
 		if old.Digest == digest {
 			t.Fatal("reused verification digest")
 		}
 	}
-	want.Tokens = append(slices.Clone(before.Tokens), Token{Email: email, Digest: digest, Issued: at, Expires: expires})
-	slices.SortFunc(want.Tokens, func(a, b Token) int {
-		return cmp.Or(strings.Compare(a.Email, b.Email), a.Issued.Compare(b.Issued), strings.Compare(a.Digest, b.Digest))
+	want.Tokens = append(slices.Clone(before.Tokens), Token{Email: email, Digest: digest, Issued: timestamp, Expires: expires})
+	slices.SortFunc(want.Tokens, func(first, second Token) int {
+		return cmp.Or(strings.Compare(first.Email, second.Email), first.Issued.Compare(second.Issued), strings.Compare(first.Digest, second.Digest))
 	})
-	want.Mail = append(slices.Clone(before.Mail), Row{ID: m.ID, Kind: outbox.KindEmailVerification, Recipient: email, SealedToken: m.SealedToken, CreatedAt: at, NextAttemptAt: at, ExpiresAt: expires})
-	got.Matches(t, want)
-	return got
+	want.Mail = append(slices.Clone(before.Mail), Row{ID: mail.ID, Kind: outbox.KindEmailVerification, Recipient: email, SealedToken: mail.SealedToken, CreatedAt: timestamp, NextAttemptAt: timestamp, ExpiresAt: expires})
+	actual.Matches(t, want)
+	return actual
 }
 
-func CredentialsInput(raw string, in Input) verification.VerifyInput {
-	return verification.VerifyInput{Token: raw, Username: in.Username, Password: in.Password}
+func CredentialsInput(tokenValue string, input Input) verification.VerifyInput {
+	return verification.VerifyInput{Token: tokenValue, Username: input.Username, Password: input.Password}
 }
 
-func (f *Fixture) Seed(t *testing.T, in Input, state string) string {
+func (fixture *Fixture) Seed(t *testing.T, input Input, state string) string {
 	t.Helper()
-	before := f.Read(t)
-	s := f.NewSignup(t, nil)
-	err := s.Register(t.Context(), in.Email)
+	before := fixture.Read(t)
+	signupService := fixture.NewSignup(t, nil)
+	err := signupService.Register(t.Context(), input.Email)
 	Must(t, err)
-	f.Starts(t, 0)
-	f.Expect(t, Accepted(RegistrationOK, LinkQueued, 0))
-	saved := f.Issuance(t, before, in)
-	m := saved.NewMail(t, before, len(before.Mail))
-	raw := f.Raw(t, m)
+	fixture.Starts(t, 0)
+	fixture.Expect(t, Accepted(RegistrationOK, LinkQueued, 0))
+	saved := fixture.Issuance(t, before, input)
+	mail := saved.NewMail(t, before, len(before.Mail))
+	tokenValue := fixture.Raw(t, mail)
 	if state == Verified || state == Deleted {
-		v := f.NewVerification(t, nil)
-		credentials := CredentialsInput(raw, in)
-		err = v.Verify(t.Context(), credentials)
+		verificationService := fixture.NewVerification(t, nil)
+		credentials := CredentialsInput(tokenValue, input)
+		err = verificationService.Verify(t.Context(), credentials)
 		Must(t, err)
-		f.Starts(t, 1)
-		saved = f.Read(t)
-		u := saved.User(t, in.Email)
-		f.Expect(t, Accepted(VerificationOK, Created, u.ID))
+		fixture.Starts(t, 1)
+		saved = fixture.Read(t)
+		user := saved.User(t, input.Email)
+		fixture.Expect(t, Accepted(VerificationOK, Created, user.ID))
 		if state == Deleted {
-			f.Exec(t, DeleteAccount, in.Email, f.Now)
+			fixture.Exec(t, DeleteAccount, input.Email, fixture.Now)
 		}
 	}
-	f.Advance(0)
-	return raw
+	fixture.Advance(0)
+	return tokenValue
 }
 
-func (f *Fixture) Purge(t *testing.T, n int64, want Snapshot) {
+func (fixture *Fixture) Purge(t *testing.T, count int64, want Snapshot) {
 	t.Helper()
-	s := f.NewVerification(t, nil)
-	got, err := s.PurgeExpired(t.Context())
+	verificationService := fixture.NewVerification(t, nil)
+	actual, err := verificationService.PurgeExpired(t.Context())
 	Must(t, err)
-	if got != n {
-		t.Fatalf("purged %d, want %d", got, n)
+	if actual != count {
+		t.Fatalf("purged %d, want %d", actual, count)
 	}
-	f.Expect(t, Purged(n))
-	saved := f.Read(t)
+	fixture.Expect(t, Purged(count))
+	saved := fixture.Read(t)
 	saved.Matches(t, want)
 }
 
-func (f *Fixture) Notice(t *testing.T, before Snapshot) Snapshot {
+func (fixture *Fixture) Notice(t *testing.T, before Snapshot) Snapshot {
 	t.Helper()
-	got := f.Read(t)
-	m := got.NewMail(t, before, len(before.Mail))
-	at := f.Now.Truncate(time.Microsecond)
+	actual := fixture.Read(t)
+	mail := actual.NewMail(t, before, len(before.Mail))
+	timestamp := fixture.Now.Truncate(time.Microsecond)
 	want := before
 	want.Users = slices.Clone(before.Users)
-	u := &want.Users[0]
-	u.Notice = &at
-	want.Mail = append(slices.Clone(before.Mail), Row{ID: m.ID, Recipient: u.Email, Kind: outbox.KindSignupAttempt, CreatedAt: at, NextAttemptAt: at, ExpiresAt: at.Add(f.lifetime())})
-	got.Matches(t, want)
-	return got
+	user := &want.Users[0]
+	user.Notice = &timestamp
+	want.Mail = append(slices.Clone(before.Mail), Row{ID: mail.ID, Recipient: user.Email, Kind: outbox.KindSignupAttempt, CreatedAt: timestamp, NextAttemptAt: timestamp, ExpiresAt: timestamp.Add(fixture.lifetime())})
+	actual.Matches(t, want)
+	return actual
 }

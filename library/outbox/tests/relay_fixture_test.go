@@ -47,19 +47,17 @@ const (
 	levelKey     = "level"
 	textKey      = "msg"
 	reasonKey    = "reason"
-	idKey        = "message_id"
+	messageIDKey = "message_id"
 	kindKey      = "kind"
 	attemptKey   = "attempt"
 	successLevel = "INFO"
 	failureLevel = "WARN"
 )
 
-var errFault = errors.New("private failure user@example.com userToken")
-
 type (
-	row     = postgresstoretest.OutboxRow
-	line    = map[string]any
-	fixture struct {
+	row          = postgresstoretest.OutboxRow
+	line         = map[string]any
+	relayFixture struct {
 		sealer        *opaquetoken.Sealer
 		pool          *pgxpool.Pool
 		store         *mocks.Store
@@ -69,6 +67,12 @@ type (
 		now           time.Time
 		events        []mocks.Event
 		before, after time.Time
+		parent        context.Context
+		cancel        context.CancelFunc
+		stopPhase     string
+		stopCount     int
+		done          chan struct{}
+		result        error
 	}
 )
 
@@ -90,80 +94,100 @@ func newSealer(t *testing.T, keys [][]byte) *opaquetoken.Sealer {
 	return sealer
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *relayFixture {
 	t.Helper()
-	f := &fixture{pool: postgresstoretest.NewPool(t)}
-	f.now = f.clock(t)
-	f.store = &mocks.Store{Base: postgresstore.NewOutboxStore(f.pool), FaultErr: errFault}
+	fixture := &relayFixture{pool: postgresstoretest.NewPool(t)}
+	fixture.now = fixture.clock(t)
+	fixture.before = fixture.now
+	fixture.parent, fixture.cancel = context.WithTimeout(t.Context(), guard)
+	t.Cleanup(fixture.cancel)
+	fixture.done = make(chan struct{})
+	fixture.store = &mocks.Store{Base: postgresstore.NewOutboxStore(fixture.pool), FaultError: mocks.ErrFault}
 	keys := [][]byte{sealKey(t)}
-	f.sealer = newSealer(t, keys)
-	f.config = outbox.RelayConfig{TokenSealKeys: keys, Store: f.store, Publisher: &f.publisher, Jitter: func(d time.Duration) time.Duration { return d }, Logger: slog.New(slog.NewJSONHandler(&f.logs, nil))}
-	return f
+	fixture.sealer = newSealer(t, keys)
+	fixture.config = outbox.RelayConfig{TokenSealKeys: keys, Store: fixture.store, Publisher: &fixture.publisher, Jitter: func(duration time.Duration) time.Duration { return duration }, Logger: slog.New(slog.NewJSONHandler(&fixture.logs, nil))}
+	return fixture
 }
 
-func (f *fixture) clock(t *testing.T) time.Time {
+func (fixture *relayFixture) clock(t *testing.T) time.Time {
 	t.Helper()
-	return postgresstoretest.DatabaseNow(t, f.pool)
+	return postgresstoretest.DatabaseNow(t, fixture.pool)
 }
 
-func (f *fixture) seed(t *testing.T, r row) row {
+func (fixture *relayFixture) seed(t *testing.T, messageRow row) row {
 	t.Helper()
-	r.ID = postgresstoretest.InsertOutboxRow(t, f.pool, r)
-	return r
+	messageRow.ID = postgresstoretest.InsertOutboxRow(t, fixture.pool, messageRow)
+	return messageRow
 }
 
-func (f *fixture) link(t *testing.T) row {
+func (fixture *relayFixture) link(t *testing.T) row {
 	t.Helper()
-	return f.seed(t, mocks.Verification(f.now, f.sealer))
+	return fixture.seed(t, mocks.Verification(fixture.now, fixture.sealer))
 }
 
-func (f *fixture) notice(t *testing.T) row {
+func (fixture *relayFixture) notice(t *testing.T) row {
 	t.Helper()
-	r := mocks.Verification(f.now, f.sealer)
-	r.Kind = outbox.KindSignupAttempt
-	r.SealedToken = nil
-	return f.seed(t, r)
+	messageRow := mocks.Verification(fixture.now, fixture.sealer)
+	messageRow.Kind = outbox.KindSignupAttempt
+	messageRow.SealedToken = nil
+	return fixture.seed(t, messageRow)
 }
 
-func (f *fixture) start(t *testing.T, parent context.Context) (<-chan struct{}, *error) {
+func (fixture *relayFixture) stopAfter(phase string, count int) {
+	fixture.stopPhase, fixture.stopCount = phase, count
+	fixture.store.Observe = stopAt(fixture.cancel, phase, count)
+}
+
+func (fixture *relayFixture) newRelay(t *testing.T) *outbox.Relay {
 	t.Helper()
-	relay, err := outbox.NewRelay(f.config)
+	relay, err := outbox.NewRelay(fixture.config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	observe := f.store.Observe
-	f.store.Observe = func(e mocks.Event) {
-		f.events = append(f.events, e)
+	observe := fixture.store.Observe
+	fixture.store.Observe = func(event mocks.Event) {
+		fixture.events = append(fixture.events, event)
 		if observe != nil {
-			observe(e)
+			observe(event)
 		}
 	}
-	f.before = f.now
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	var result error
-	go func() { defer close(done); result = relay.Run(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	return done, &result
+	return relay
 }
 
-func (f *fixture) join(t *testing.T, done <-chan struct{}, result *error, limit time.Duration, want error) {
+func (fixture *relayFixture) start(t *testing.T, run func(context.Context) error) {
+	t.Helper()
+	go func() {
+		defer close(fixture.done)
+		fixture.result = run(fixture.parent)
+	}()
+	t.Cleanup(func() { fixture.cancel(); <-fixture.done })
+}
+
+func (fixture *relayFixture) wantStopped(t *testing.T) {
+	t.Helper()
+	fixture.wantResult(t, handshake, context.Canceled)
+}
+
+func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration, want error) {
 	t.Helper()
 	select {
-	case <-done:
+	case <-fixture.done:
 	case <-time.After(limit):
 		t.Fatal("relay did not stop")
 	}
-	if !errors.Is(*result, want) {
-		t.Fatalf("relay returned %v, want %v", *result, want)
+	if !errors.Is(fixture.result, want) {
+		t.Fatalf("relay returned %v, want %v", fixture.result, want)
 	}
-	f.after = f.clock(t)
-	for _, e := range f.events {
-		if !strings.HasSuffix(e.Phase, ".enter") {
+	fixture.after = fixture.clock(t)
+	if fixture.stopPhase != "" && len(fixture.phase(fixture.stopPhase)) != fixture.stopCount {
+		t.Fatalf("wrong number of %s events", fixture.stopPhase)
+	}
+	for _, event := range fixture.events {
+		if !strings.HasSuffix(event.Phase, ".enter") {
 			continue
 		}
-		if !e.HasDeadline || e.Deadline.Sub(e.At) > storeLimit || e.CtxErr != nil || !e.At.Before(e.Deadline) {
-			t.Fatalf("invalid context at %s", e.Phase)
+		if !event.HasDeadline || event.Deadline.Sub(event.At) > storeLimit || event.ContextError != nil || !event.At.Before(event.Deadline) {
+			t.Fatalf("invalid context at %s", event.Phase)
 		}
 	}
 }
@@ -179,84 +203,72 @@ func await(t *testing.T, signal, done <-chan struct{}) {
 	}
 }
 
-func stopAt(cancel context.CancelFunc, phase string, n int) func(mocks.Event) {
-	return func(e mocks.Event) {
-		if e.Phase == phase {
-			n--
-			if n == 0 {
+func stopAt(cancel context.CancelFunc, phase string, count int) func(mocks.Event) {
+	return func(event mocks.Event) {
+		if event.Phase == phase {
+			count--
+			if count == 0 {
 				cancel()
 			}
 		}
 	}
 }
 
-func (f *fixture) run(t *testing.T, phase string, n int) {
-	t.Helper()
-	parent, cancel := context.WithTimeout(t.Context(), guard)
-	defer cancel()
-	f.store.Observe = stopAt(cancel, phase, n)
-	done, result := f.start(t, parent)
-	f.join(t, done, result, handshake, context.Canceled)
-	if len(f.phase(phase)) != n {
-		t.Fatalf("wrong number of %s events", phase)
-	}
-}
-
-func (f *fixture) phase(name string) []mocks.Event {
+func (fixture *relayFixture) phase(name string) []mocks.Event {
 	var events []mocks.Event
-	for _, e := range f.events {
-		if e.Phase == name {
-			events = append(events, e)
+	for _, event := range fixture.events {
+		if event.Phase == name {
+			events = append(events, event)
 		}
 	}
 	return events
 }
 
-func (f *fixture) event(t *testing.T, name string, index int) mocks.Event {
+func (fixture *relayFixture) event(t *testing.T, name string, index int) mocks.Event {
 	t.Helper()
-	events := f.phase(name)
+	events := fixture.phase(name)
 	if index >= len(events) {
 		t.Fatalf("missing %s %d", name, index)
 	}
 	return events[index]
 }
 
-func noticeLine(r row, text string) line {
-	return line{levelKey: successLevel, textKey: text, idKey: float64(r.ID), kindKey: r.Kind}
+func noticeLine(messageRow row, text string) line {
+	return line{levelKey: successLevel, textKey: text, messageIDKey: float64(messageRow.ID), kindKey: messageRow.Kind}
 }
 
-func warning(r row, text string) line {
-	l := operationWarning(r, "message delivery failed")
-	l[reasonKey] = text
-	return l
+func warning(messageRow row, text string) line {
+	entry := operationWarning(messageRow, "message delivery failed")
+	entry[reasonKey] = text
+	return entry
 }
 
-func operationWarning(r row, text string) line {
-	l := line{levelKey: failureLevel, textKey: text}
-	if r.ID > 0 {
-		l[idKey] = float64(r.ID)
-		l[kindKey] = r.Kind
-		l[attemptKey] = float64(r.AttemptCount + 1)
+func operationWarning(messageRow row, text string) line {
+	entry := line{levelKey: failureLevel, textKey: text}
+	if messageRow.ID > 0 {
+		entry[messageIDKey] = float64(messageRow.ID)
+		entry[kindKey] = messageRow.Kind
+		entry[attemptKey] = float64(messageRow.AttemptCount + 1)
 	}
-	return l
+	return entry
 }
 
-func (f *fixture) logged(t *testing.T, want ...line) {
+func (fixture *relayFixture) wantLogs(t *testing.T, want ...line) {
 	t.Helper()
-	for _, s := range []string{"private", mocks.Recipient, otherRecipient, mocks.Token, errFault.Error()} {
-		if strings.Contains(f.logs.String(), s) {
+	for _, sensitive := range []string{"private", mocks.Recipient, mocks.OtherRecipient, mocks.Token, mocks.ErrFault.Error()} {
+		if strings.Contains(fixture.logs.String(), sensitive) {
 			t.Fatal("unsafe log")
 		}
 	}
-	decoder := json.NewDecoder(&f.logs)
-	for i, w := range want {
+	decoder := json.NewDecoder(&fixture.logs)
+	for i, expected := range want {
 		var got line
 		if err := decoder.Decode(&got); err != nil {
 			t.Fatalf("missing log %d: %v", i, err)
 		}
 		delete(got, "time")
-		if !reflect.DeepEqual(got, w) {
-			t.Fatalf("log %d: %v, want %v", i, got, w)
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("log %d: %v, want %v", i, got, expected)
 		}
 	}
 	if decoder.More() {
@@ -264,41 +276,41 @@ func (f *fixture) logged(t *testing.T, want ...line) {
 	}
 }
 
-func message(r row) outbox.Message {
-	m := outbox.Message{ID: r.ID, Kind: r.Kind, Recipient: r.Recipient, ExpiresAt: r.ExpiresAt}
-	if r.Kind == outbox.KindEmailVerification {
-		m.Token = mocks.Token
+func newMessage(messageRow row) outbox.Message {
+	payload := outbox.Message{ID: messageRow.ID, Kind: messageRow.Kind, Recipient: messageRow.Recipient, ExpiresAt: messageRow.ExpiresAt}
+	if messageRow.Kind == outbox.KindEmailVerification {
+		payload.Token = mocks.Token
 	}
-	return m
+	return payload
 }
 
-func (f *fixture) sent(t *testing.T, want ...row) {
+func (fixture *relayFixture) wantSent(t *testing.T, want ...row) {
 	t.Helper()
-	if len(f.publisher.Calls) != len(want) {
-		t.Fatalf("got %d sends, want %d", len(f.publisher.Calls), len(want))
+	if len(fixture.publisher.Calls) != len(want) {
+		t.Fatalf("got %d sends, want %d", len(fixture.publisher.Calls), len(want))
 	}
-	for i, r := range want {
-		got := f.publisher.Calls[i]
-		if !got.ExpiresAt.Equal(r.ExpiresAt) || got.ExpiresAt.Location() != time.UTC {
+	for i, messageRow := range want {
+		got := fixture.publisher.Calls[i]
+		if !got.ExpiresAt.Equal(messageRow.ExpiresAt) || got.ExpiresAt.Location() != time.UTC {
 			t.Fatal("wrong expiry")
 		}
-		got.ExpiresAt = r.ExpiresAt
-		if got != message(r) {
+		got.ExpiresAt = messageRow.ExpiresAt
+		if got != newMessage(messageRow) {
 			t.Fatal("wrong published payload")
 		}
 	}
 }
 
-func (f *fixture) rows(t *testing.T, n int) []row {
+func (fixture *relayFixture) wantRows(t *testing.T, count int) []row {
 	t.Helper()
-	rows := postgresstoretest.ReadOutboxRows(t, f.pool)
-	if len(rows) != n {
-		t.Fatalf("got %d rows, want %d", len(rows), n)
+	stored := postgresstoretest.ReadOutboxRows(t, fixture.pool)
+	if len(stored) != count {
+		t.Fatalf("got %d rows, want %d", len(stored), count)
 	}
-	return rows
+	return stored
 }
 
-func checkSeal(t *testing.T, got, want row) {
+func wantSeal(t *testing.T, got, want row) {
 	t.Helper()
 	if (got.SealedToken == nil) != (want.SealedToken == nil) {
 		t.Fatal("wrong token presence")
@@ -308,48 +320,48 @@ func checkSeal(t *testing.T, got, want row) {
 	}
 }
 
-func verifyRow(t *testing.T, got, want row, lower, upper time.Time) {
+func wantRow(t *testing.T, got, want row, lower, upper time.Time) {
 	t.Helper()
 	if got.NextAttemptAt.Before(lower) || got.NextAttemptAt.After(upper) {
 		t.Fatalf("due %v outside %v to %v", got.NextAttemptAt, lower, upper)
 	}
-	checkSeal(t, got, want)
+	wantSeal(t, got, want)
 	if got.ID != want.ID || got.Kind != want.Kind || got.Recipient != want.Recipient || !got.CreatedAt.Equal(want.CreatedAt) || !got.ExpiresAt.Equal(want.ExpiresAt) || got.AttemptCount != want.AttemptCount {
 		t.Fatal("wrong stored message")
 	}
 }
 
-func (f *fixture) held(t *testing.T, r row) {
+func (fixture *relayFixture) wantHeld(t *testing.T, messageRow row) {
 	t.Helper()
-	r.AttemptCount++
-	verifyRow(t, f.rows(t, 1)[0], r, f.before.Add(defaultLease), f.after.Add(defaultLease))
+	messageRow.AttemptCount++
+	wantRow(t, fixture.wantRows(t, 1)[0], messageRow, fixture.before.Add(defaultLease), fixture.after.Add(defaultLease))
 }
 
-func (f *fixture) retry(t *testing.T, r row, wait time.Duration) {
+func (fixture *relayFixture) wantRetry(t *testing.T, messageRow row, wait time.Duration) {
 	t.Helper()
-	f.sent(t, r)
-	e := f.event(t, mocks.RetryExit, 0)
-	r.AttemptCount++
-	if e.Err != nil || e.ID != r.ID || e.Attempt != r.AttemptCount || e.Wait != wait {
-		t.Fatalf("wrong retry: %v, %v", e.Wait, e.Err)
+	fixture.wantSent(t, messageRow)
+	event := fixture.event(t, mocks.RetryExit, 0)
+	messageRow.AttemptCount++
+	if event.Err != nil || event.ID != messageRow.ID || event.Attempt != messageRow.AttemptCount || event.Wait != wait {
+		t.Fatalf("wrong retry: %v, %v", event.Wait, event.Err)
 	}
-	lower, upper := f.before.Add(wait), f.after.Add(wait)
-	if r.ExpiresAt.Before(lower) {
-		lower = r.ExpiresAt
+	lower, upper := fixture.before.Add(wait), fixture.after.Add(wait)
+	if messageRow.ExpiresAt.Before(lower) {
+		lower = messageRow.ExpiresAt
 	}
-	if r.ExpiresAt.Before(upper) {
-		upper = r.ExpiresAt
+	if messageRow.ExpiresAt.Before(upper) {
+		upper = messageRow.ExpiresAt
 	}
 	if wait == time.Duration(1<<63-1) {
 		lower = lower.Add(-time.Microsecond)
 		upper = upper.Add(time.Microsecond)
 	}
-	verifyRow(t, f.rows(t, 1)[0], r, lower, upper)
+	wantRow(t, fixture.wantRows(t, 1)[0], messageRow, lower, upper)
 }
-func reject(context.Context) error { return errFault }
-func (f *fixture) accepted(t *testing.T, r row, prior ...line) {
+func reject(context.Context) error { return mocks.ErrFault }
+func (fixture *relayFixture) wantAccepted(t *testing.T, messageRow row, prior ...line) {
 	t.Helper()
-	f.sent(t, r)
-	f.rows(t, 0)
-	f.logged(t, append(prior, noticeLine(r, published))...)
+	fixture.wantSent(t, messageRow)
+	fixture.wantRows(t, 0)
+	fixture.wantLogs(t, append(prior, noticeLine(messageRow, published))...)
 }

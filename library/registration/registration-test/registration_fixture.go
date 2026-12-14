@@ -106,27 +106,27 @@ func WantError(t *testing.T, err, want error) {
 
 func DatabaseError(t *testing.T, err error, code string) {
 	t.Helper()
-	pg, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || pg.Code != code || (code == CheckCode && pg.ConstraintName != constraint) {
+	postgresError, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || postgresError.Code != code || (code == CheckCode && postgresError.ConstraintName != constraint) {
 		t.Fatalf("database error = %v, want %s", err, code)
 	}
 }
 
 func NewFixture(t *testing.T) *Fixture {
 	t.Helper()
-	at, err := time.Parse(time.RFC3339, epoch)
+	startTime, err := time.Parse(time.RFC3339, epoch)
 	Must(t, err)
-	f := &Fixture{Pool: postgresstoretest.NewPool(t), Now: at, Input: Input{Username: "user", Email: UserEmail, Password: rand.Text()}}
+	fixture := &Fixture{Pool: postgresstoretest.NewPool(t), Now: startTime, Input: Input{Username: "user", Email: UserEmail, Password: rand.Text()}}
 	key := randomKey(t, opaquetoken.MinKeyBytes)
 	keys := [][]byte{randomKey(t, opaquetoken.SealKeyBytes), randomKey(t, opaquetoken.SealKeyBytes)}
 	policy, err := password.NewPolicy(password.PolicyConfig{})
 	Must(t, err)
-	store := postgresstore.NewRegistrationStore(f.Pool)
-	logger := slog.New(slog.NewJSONHandler(&f.Logs, nil))
-	clock := func() time.Time { f.Ticks.Add(1); return f.Now }
-	f.Signup = signup.Config{Store: store, TokenHashKey: key, TokenSealKeys: keys, MinDuration: time.Millisecond, Logger: logger, Now: clock}
-	f.Verification = verification.Config{Store: store, TokenHashKey: key, Policy: policy, Passwords: f.Hasher(t, password.Config{}), Logger: logger, Now: clock}
-	return f
+	store := postgresstore.NewRegistrationStore(fixture.Pool)
+	logger := slog.New(slog.NewJSONHandler(&fixture.Logs, nil))
+	clock := func() time.Time { fixture.Ticks.Add(1); return fixture.Now }
+	fixture.Signup = signup.Config{Store: store, TokenHashKey: key, TokenSealKeys: keys, MinDuration: time.Millisecond, Logger: logger, Now: clock}
+	fixture.Verification = verification.Config{Store: store, TokenHashKey: key, Policy: policy, Passwords: fixture.Hasher(t, password.Config{}), Logger: logger, Now: clock}
+	return fixture
 }
 
 func randomKey(t *testing.T, size int) []byte {
@@ -139,70 +139,70 @@ func randomKey(t *testing.T, size int) []byte {
 
 func Custom(t *testing.T) *Fixture {
 	t.Helper()
-	f := NewFixture(t)
-	f.Signup.TokenLifetime = ShortLife
-	f.Signup.LinkCooldown = ShortLink
-	f.Signup.NoticeCooldown = ShortNotice
-	return f
+	fixture := NewFixture(t)
+	fixture.Signup.TokenLifetime = ShortLife
+	fixture.Signup.LinkCooldown = ShortLink
+	fixture.Signup.NoticeCooldown = ShortNotice
+	return fixture
 }
 
 func Other() Input { return Input{Username: OtherName, Email: OtherEmail, Password: rand.Text()} }
 
-func (f *Fixture) Hasher(t *testing.T, c password.Config) *password.Hasher {
+func (fixture *Fixture) Hasher(t *testing.T, config password.Config) *password.Hasher {
 	t.Helper()
-	c.Argon2MemoryKiB = memoryKiB
-	c.Argon2Time = 1
-	c.Argon2Threads = 1
-	c.MaxConcurrentHashes = Contenders
-	c.OnHashStart = func() { f.Hashes.Add(1) }
-	h, err := password.NewHasher(c)
+	config.Argon2MemoryKiB = memoryKiB
+	config.Argon2Time = 1
+	config.Argon2Threads = 1
+	config.MaxConcurrentHashes = Contenders
+	config.OnHashStart = func() { fixture.Hashes.Add(1) }
+	hasher, err := password.NewHasher(config)
 	Must(t, err)
-	f.Hashes.Store(0)
-	return h
+	fixture.Hashes.Store(0)
+	return hasher
 }
 
-func (f *Fixture) NewSignup(t *testing.T, store *Store) *signup.Service {
+func (fixture *Fixture) NewSignup(t *testing.T, store *Store) *signup.Service {
 	t.Helper()
-	c := f.Signup
+	config := fixture.Signup
 	if store != nil {
-		store.transactions = c.Store
-		c.Store = store
+		store.transactions = config.Store
+		config.Store = store
 	}
-	s, err := signup.NewService(c)
+	service, err := signup.NewService(config)
 	Must(t, err)
-	return s
+	return service
 }
 
-func (f *Fixture) NewVerification(t *testing.T, store *Store) *verification.Service {
+func (fixture *Fixture) NewVerification(t *testing.T, store *Store) *verification.Service {
 	t.Helper()
-	c := f.Verification
+	config := fixture.Verification
 	if store != nil {
-		store.real = c.Store
-		store.transactions = c.Store
-		c.Store = store
+		store.real = config.Store
+		store.transactions = config.Store
+		config.Store = store
 	}
-	s, err := verification.NewService(c)
+	service, err := verification.NewService(config)
 	Must(t, err)
-	return s
+	return service
 }
 
-func (f *Fixture) Advance(d time.Duration) {
-	f.Now = f.Now.Add(d)
-	f.Logs.Reset()
-	f.Hashes.Store(0)
-	f.Ticks.Store(0)
+func (fixture *Fixture) Advance(duration time.Duration) {
+	fixture.Now = fixture.Now.Add(duration)
+	fixture.Logs.Reset()
+	fixture.Hashes.Store(0)
+	fixture.Ticks.Store(0)
 }
 
-func (f *Fixture) Starts(t *testing.T, n int64) {
+func (fixture *Fixture) Starts(t *testing.T, count int64) {
 	t.Helper()
-	if got := f.Hashes.Load(); got != n {
-		t.Fatalf("hash starts = %d, want %d", got, n)
+	if actual := fixture.Hashes.Load(); actual != count {
+		t.Fatalf("hash starts = %d, want %d", actual, count)
 	}
 }
 
-func (f *Fixture) Records(t *testing.T) []Line {
+func (fixture *Fixture) Records(t *testing.T) []Line {
 	t.Helper()
-	decoder := json.NewDecoder(bytes.NewReader(f.Logs.Bytes()))
+	decoder := json.NewDecoder(bytes.NewReader(fixture.Logs.Bytes()))
 	decoder.UseNumber()
 	var lines []Line
 	for decoder.More() {
@@ -214,39 +214,39 @@ func (f *Fixture) Records(t *testing.T) []Line {
 	return lines
 }
 
-func number(n int64) json.Number { return json.Number(strconv.FormatInt(n, 10)) }
+func number(count int64) json.Number { return json.Number(strconv.FormatInt(count, 10)) }
 
-func identified(l Line, id int64) Line {
-	if id != 0 {
-		l[idKey] = number(id)
+func identified(line Line, userID int64) Line {
+	if userID != 0 {
+		line[idKey] = number(userID)
 	}
-	return l
+	return line
 }
 
-func Accepted(msg, outcome string, id int64) Line {
-	return identified(Line{LevelKey: Info, MessageKey: msg, "outcome": outcome}, id)
+func Accepted(message, outcome string, userID int64) Line {
+	return identified(Line{LevelKey: Info, MessageKey: message, "outcome": outcome}, userID)
 }
 
-func Refused(msg, reason string, id int64) Line {
-	return identified(Line{LevelKey: "WARN", MessageKey: msg, "reason": reason}, id)
+func Refused(message, reason string, userID int64) Line {
+	return identified(Line{LevelKey: "WARN", MessageKey: message, "reason": reason}, userID)
 }
 
-func Purged(n int64) Line {
-	return Line{LevelKey: Info, MessageKey: "purged expired links", "count": number(n)}
+func Purged(count int64) Line {
+	return Line{LevelKey: Info, MessageKey: "purged expired links", "count": number(count)}
 }
 
-func (f *Fixture) Expect(t *testing.T, want ...Line) {
+func (fixture *Fixture) Expect(t *testing.T, want ...Line) {
 	t.Helper()
-	got := f.Records(t)
-	for _, l := range want {
-		i := slices.IndexFunc(got, func(entry Line) bool { return maps.Equal(entry, l) })
-		if i < 0 {
-			t.Fatalf("missing log %v in %v", l, got)
+	actual := fixture.Records(t)
+	for _, line := range want {
+		index := slices.IndexFunc(actual, func(entry Line) bool { return maps.Equal(entry, line) })
+		if index < 0 {
+			t.Fatalf("missing log %v in %v", line, actual)
 		}
-		got = slices.Delete(got, i, i+1)
+		actual = slices.Delete(actual, index, index+1)
 	}
-	if len(got) != 0 {
-		t.Fatalf("unexpected logs: %v", got)
+	if len(actual) != 0 {
+		t.Fatalf("unexpected logs: %v", actual)
 	}
-	f.Logs.Reset()
+	fixture.Logs.Reset()
 }

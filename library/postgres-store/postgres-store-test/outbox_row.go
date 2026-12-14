@@ -28,24 +28,24 @@ type OutboxRow struct {
 
 var _ slog.LogValuer = OutboxRow{}
 
-func (r OutboxRow) LogValue() slog.Value {
-	return slog.GroupValue(slog.Int64("id", r.ID), slog.String("kind", r.Kind), slog.Time("expires_at", r.ExpiresAt.UTC()))
+func (row OutboxRow) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int64("id", row.ID), slog.String("kind", row.Kind), slog.Time("expires_at", row.ExpiresAt.UTC()))
 }
 
 func InsertOutboxRow(tb testing.TB, pool *pgxpool.Pool, row OutboxRow) int64 {
 	tb.Helper()
-	id, err := TryInsertOutboxRow(tb, pool, row)
+	messageID, err := TryInsertOutboxRow(tb, pool, row)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return id
+	return messageID
 }
 
 func TryInsertOutboxRow(tb testing.TB, pool *pgxpool.Pool, row OutboxRow) (int64, error) {
 	tb.Helper()
-	var id int64
-	err := pool.QueryRow(tb.Context(), insertOutboxRow, row.Kind, row.Recipient, row.SealedToken, row.ExpiresAt, row.AttemptCount, row.NextAttemptAt, row.CreatedAt).Scan(&id)
-	return id, err
+	var messageID int64
+	err := pool.QueryRow(tb.Context(), insertOutboxRow, row.Kind, row.Recipient, row.SealedToken, row.ExpiresAt, row.AttemptCount, row.NextAttemptAt, row.CreatedAt).Scan(&messageID)
+	return messageID, err
 }
 
 func ReadOutboxRows(tb testing.TB, pool *pgxpool.Pool) []OutboxRow {
@@ -57,14 +57,14 @@ func ReadOutboxRows(tb testing.TB, pool *pgxpool.Pool) []OutboxRow {
 	defer rows.Close()
 	var result []OutboxRow
 	for rows.Next() {
-		var r OutboxRow
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Recipient, &r.SealedToken, &r.ExpiresAt, &r.AttemptCount, &r.NextAttemptAt, &r.CreatedAt); err != nil {
+		var row OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Recipient, &row.SealedToken, &row.ExpiresAt, &row.AttemptCount, &row.NextAttemptAt, &row.CreatedAt); err != nil {
 			tb.Fatal(err)
 		}
-		r.ExpiresAt = r.ExpiresAt.UTC()
-		r.NextAttemptAt = r.NextAttemptAt.UTC()
-		r.CreatedAt = r.CreatedAt.UTC()
-		result = append(result, r)
+		row.ExpiresAt = row.ExpiresAt.UTC()
+		row.NextAttemptAt = row.NextAttemptAt.UTC()
+		row.CreatedAt = row.CreatedAt.UTC()
+		result = append(result, row)
 	}
 	if err := rows.Err(); err != nil {
 		tb.Fatal(err)

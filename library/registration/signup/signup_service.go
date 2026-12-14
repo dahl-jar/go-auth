@@ -44,27 +44,27 @@ func NewService(config Config) (*Service, error) {
 	return &Service{config: config, tokens: tokens, sealer: sealer}, nil
 }
 
-func (s *Service) Register(ctx context.Context, email string) error {
-	if s == nil || s.tokens == nil {
+func (service *Service) Register(ctx context.Context, email string) error {
+	if service == nil || service.tokens == nil {
 		return registration.ErrUninitialized
 	}
 	email, err := normalizeEmail(email)
 	if err != nil {
-		return registration.LogRefused(ctx, s.config.Logger, "refused registration", "invalid email", 0, err)
+		return registration.LogRefused(ctx, service.config.Logger, "refused registration", "invalid email", 0, err)
 	}
 	start := time.Now()
-	r, err := registration.RunTransaction(ctx, s.config.Store.InTransaction, func(tx registration.Tx) (registration.Result, error) {
-		return s.register(ctx, tx, email)
+	result, err := registration.RunTransaction(ctx, service.config.Store.InTransaction, func(transaction registration.Tx) (registration.Result, error) {
+		return service.register(ctx, transaction, email)
 	})
-	if err := s.finishRegistration(ctx, start, err); err != nil {
+	if err := service.finishRegistration(ctx, start, err); err != nil {
 		return err
 	}
-	registration.LogAccepted(ctx, s.config.Logger, "accepted registration", r)
+	registration.LogAccepted(ctx, service.config.Logger, "accepted registration", result)
 	return nil
 }
 
-func (s *Service) finishRegistration(ctx context.Context, start time.Time, err error) error {
-	if remaining := s.config.MinDuration - time.Since(start); remaining > 0 {
+func (service *Service) finishRegistration(ctx context.Context, start time.Time, err error) error {
+	if remaining := service.config.MinDuration - time.Since(start); remaining > 0 {
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {
@@ -78,8 +78,8 @@ func (s *Service) finishRegistration(ctx context.Context, start time.Time, err e
 	return err
 }
 
-func (s *Service) register(ctx context.Context, tx registration.Tx, email string) (registration.Result, error) {
-	user, err := tx.LockEmail(ctx, email)
+func (service *Service) register(ctx context.Context, transaction registration.Tx, email string) (registration.Result, error) {
+	user, err := transaction.LockEmail(ctx, email)
 	if err != nil {
 		return registration.Result{}, err
 	}
@@ -87,41 +87,41 @@ func (s *Service) register(ctx context.Context, tx registration.Tx, email string
 		if user.Deleted {
 			return registration.Result{UserID: user.ID, Outcome: "deleted_ignored"}, nil
 		}
-		return s.notice(ctx, tx, *user, email, registration.NowUTC(s.config.Now))
+		return service.notice(ctx, transaction, *user, email, registration.NowUTC(service.config.Now))
 	}
-	last, err := tx.LastVerificationAt(ctx, email)
+	lastIssuedAt, err := transaction.LastVerificationAt(ctx, email)
 	if err != nil {
 		return registration.Result{}, err
 	}
-	now := registration.NowUTC(s.config.Now)
-	if !due(last, s.config.LinkCooldown, now) {
+	now := registration.NowUTC(service.config.Now)
+	if !due(lastIssuedAt, service.config.LinkCooldown, now) {
 		return registration.Result{Outcome: "cooldown"}, nil
 	}
-	return registration.Result{Outcome: "link_queued"}, s.issue(ctx, tx, email, now)
+	return registration.Result{Outcome: "link_queued"}, service.issue(ctx, transaction, email, now)
 }
 
-func due(last *time.Time, wait time.Duration, now time.Time) bool {
-	return last == nil || !now.Before(last.Add(wait))
+func due(lastIssuedAt *time.Time, wait time.Duration, now time.Time) bool {
+	return lastIssuedAt == nil || !now.Before(lastIssuedAt.Add(wait))
 }
 
-func (s *Service) notice(ctx context.Context, tx registration.Tx, user registration.StoredUser, email string, now time.Time) (registration.Result, error) {
-	if !due(user.NoticeAt, s.config.NoticeCooldown, now) {
+func (service *Service) notice(ctx context.Context, transaction registration.Tx, user registration.StoredUser, email string, now time.Time) (registration.Result, error) {
+	if !due(user.NoticeAt, service.config.NoticeCooldown, now) {
 		return registration.Result{UserID: user.ID, Outcome: "notice_cooldown"}, nil
 	}
-	if err := tx.MarkNotice(ctx, user.ID, now); err != nil {
+	if err := transaction.MarkNotice(ctx, user.ID, now); err != nil {
 		return registration.Result{}, err
 	}
-	message := outbox.Message{Kind: outbox.KindSignupAttempt, Recipient: email, ExpiresAt: now.Add(s.config.TokenLifetime)}
-	return registration.Result{UserID: user.ID, Outcome: "notice_queued"}, tx.Enqueue(ctx, message, nil, now)
+	message := outbox.Message{Kind: outbox.KindSignupAttempt, Recipient: email, ExpiresAt: now.Add(service.config.TokenLifetime)}
+	return registration.Result{UserID: user.ID, Outcome: "notice_queued"}, transaction.Enqueue(ctx, message, nil, now)
 }
 
-func (s *Service) issue(ctx context.Context, tx registration.Tx, email string, now time.Time) error {
+func (service *Service) issue(ctx context.Context, transaction registration.Tx, email string, now time.Time) error {
 	token := opaquetoken.New()
-	expires := now.Add(s.config.TokenLifetime)
-	if err := tx.InsertVerification(ctx, email, s.tokens.Digest(token), now, expires); err != nil {
+	expires := now.Add(service.config.TokenLifetime)
+	if err := transaction.InsertVerification(ctx, email, service.tokens.Digest(token), now, expires); err != nil {
 		return err
 	}
 	message := outbox.Message{Kind: outbox.KindEmailVerification, Recipient: email, ExpiresAt: expires}
-	sealed := s.sealer.Seal(token, message.TokenBinding())
-	return tx.Enqueue(ctx, message, sealed, now)
+	sealedToken := service.sealer.Seal(token, message.TokenBinding())
+	return transaction.Enqueue(ctx, message, sealedToken, now)
 }
