@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 	"github.com/dahl-jar/go-auth/library/session-http/tests/mocks"
@@ -92,6 +93,26 @@ func TestShouldDenyInvalidAccess(t *testing.T) {
 		req := f.withCookie(t, protectedPath, accessName, tokens.access)
 		f.wantRefusal(t, req, invalidAccess)
 	})
+}
+
+func TestShouldRejectDuplicateAccessCookies(t *testing.T) {
+	config := sessionhttp.Config{AccessCookieName: "sid"}
+	f := newFixture(t, config)
+	id, input := f.seed(t, mocks.Verified)
+	otherID, otherInput := f.seedOther(t)
+	first := f.wantCookieGrant(t, login(t, f, f.newClient(t), input), id, config, time.Time{})
+	second := f.wantCookieGrant(t, login(t, f, f.newClient(t), otherInput), otherID, config, time.Time{})
+
+	for _, path := range []string{protectedPath, logoutAll} {
+		t.Run("should refuse duplicate cookies on "+path, func(t *testing.T) {
+			req := f.withCookie(t, path, config.AccessCookieName, first.access)
+			req.AddCookie(&http.Cookie{Name: config.AccessCookieName, Value: second.access})
+			f.wantRefusal(t, req, invalidAccess)
+		})
+	}
+
+	f.wantCookieGrant(t, f.action(t, refresh, first.renew), id, config, time.Time{})
+	f.wantCookieGrant(t, f.action(t, refresh, second.renew), otherID, config, time.Time{})
 }
 
 func TestShouldRejectCrossSiteRequests(t *testing.T) {

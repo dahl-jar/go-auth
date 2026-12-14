@@ -9,9 +9,8 @@ import (
 )
 
 const (
-	authenticationRequired = "Authentication required"
-	refusedRequest         = "refused request"
-	refusalReason          = "reason"
+	refusalReason      = "reason"
+	invalidAccessToken = "invalid access token"
 )
 
 type userIDKey struct{}
@@ -34,17 +33,19 @@ func (h *Handlers) RequireUser(next http.Handler) http.Handler {
 	}
 
 	return h.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(h.config.AccessCookieName)
-		if err != nil {
-			h.config.Logger.DebugContext(r.Context(), refusedRequest, refusalReason, "missing access cookie")
-			writeProblem(w, http.StatusUnauthorized, authenticationRequired)
+		cookies := r.CookiesNamed(h.config.AccessCookieName)
+		if len(cookies) == 0 {
+			h.refuseAccess(w, r, "missing access cookie")
+			return
+		}
+		if len(cookies) > 1 {
+			h.refuseAccess(w, r, invalidAccessToken)
 			return
 		}
 
-		userID, err := h.config.Sessions.CheckAccessToken(r.Context(), cookie.Value)
+		userID, err := h.config.Sessions.CheckAccessToken(r.Context(), cookies[0].Value)
 		if errors.Is(err, accesstoken.ErrInvalid) {
-			h.config.Logger.DebugContext(r.Context(), refusedRequest, refusalReason, "invalid access token")
-			writeProblem(w, http.StatusUnauthorized, authenticationRequired)
+			h.refuseAccess(w, r, invalidAccessToken)
 			return
 		}
 		if err != nil {
@@ -55,6 +56,11 @@ func (h *Handlers) RequireUser(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), userIDKey{}, userID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	}))
+}
+
+func (h *Handlers) refuseAccess(w http.ResponseWriter, r *http.Request, reason string) {
+	h.config.Logger.DebugContext(r.Context(), "refused request", refusalReason, reason)
+	writeProblem(w, http.StatusUnauthorized, "Authentication required")
 }
 
 func UserID(ctx context.Context) (int64, bool) {

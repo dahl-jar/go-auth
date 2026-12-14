@@ -178,7 +178,7 @@ The `session-http` package provides four POST handlers and middleware for protec
 
 ### Logout over HTTP
 
-`Logout` needs only the refresh cookie and revokes the session of each refresh cookie value it receives. It clears both cookies and returns 204 even when the refresh cookie is missing or unknown.
+`Logout` needs only the refresh cookie and revokes the session of up to 8 different refresh cookie values. With more than 8 it answers 400 and revokes nothing. It clears both cookies and returns 204 even when the refresh cookie is missing or unknown.
 
 ### Log out everywhere
 

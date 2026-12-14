@@ -91,6 +91,12 @@ func TestShouldRequireJSON(t *testing.T) {
 	}
 }
 
+func TestShouldAcceptSpaceOnlyPassword(t *testing.T) {
+	f := newFixture(t, sessionhttp.Config{})
+	id, input := f.seedWithPassword(t, mocks.Verified, strings.Repeat(" ", 20))
+	f.start(t, id, input)
+}
+
 func TestShouldRejectMalformedLogin(t *testing.T) {
 	f, _, input := verifiedFixture(t)
 	valid := credentials(t, input)
@@ -101,7 +107,7 @@ func TestShouldRejectMalformedLogin(t *testing.T) {
 		"trailing text":    valid + "!",
 		"second object":    valid + "{}",
 		"blank identifier": `{"identifier":" \t","password":"p"}`,
-		"blank password":   `{"identifier":"u","password":" \t"}`,
+		"empty password":   `{"identifier":"u","password":""}`,
 	} {
 		t.Run("should reject "+name, func(t *testing.T) {
 			req := request(t, f, http.MethodPost, loginPath, body)

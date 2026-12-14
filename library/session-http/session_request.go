@@ -12,10 +12,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/session"
 )
 
-const (
-	allowMethodHeader = "Allow"
-	jsonMediaType     = "application/json"
-)
+const jsonMediaType = "application/json"
 
 type loginRequest struct {
 	Identifier string `json:"identifier"`
@@ -26,7 +23,7 @@ type loginRequest struct {
 func requireJSONPost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			w.Header().Set(allowMethodHeader, http.MethodPost)
+			w.Header().Set("Allow", http.MethodPost)
 			writeProblem(w, http.StatusMethodNotAllowed, "Method not allowed")
 			return
 		}
@@ -73,7 +70,7 @@ func decodeLogin(body []byte) (session.LoginInput, bool) {
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return session.LoginInput{}, false
 	}
-	if strings.TrimSpace(request.Identifier) == "" || strings.TrimSpace(request.Password) == "" {
+	if strings.TrimSpace(request.Identifier) == "" || request.Password == "" {
 		return session.LoginInput{}, false
 	}
 	return session.LoginInput{

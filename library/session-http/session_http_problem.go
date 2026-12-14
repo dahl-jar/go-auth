@@ -7,14 +7,9 @@ import (
 )
 
 const (
-	problemContentType = "application/problem+json"
-	problemType        = "about:blank"
 	sessionCachePolicy = "no-store"
-	authenticateHeader = "WWW-Authenticate"
-	sessionChallenge   = "Session"
 	contentTypeHeader  = "Content-Type"
 	cacheControlHeader = "Cache-Control"
-	routeAttribute     = "route"
 )
 
 type problem struct {
@@ -26,16 +21,16 @@ type problem struct {
 
 func writeProblem(w http.ResponseWriter, status int, detail string) {
 	body := marshalScalarProblem(problem{
-		Type:   problemType,
+		Type:   "about:blank",
 		Title:  http.StatusText(status),
 		Status: status,
 		Detail: detail,
 	})
 	header := w.Header()
-	header.Set(contentTypeHeader, problemContentType)
+	header.Set(contentTypeHeader, "application/problem+json")
 	header.Set(cacheControlHeader, sessionCachePolicy)
 	if status == http.StatusUnauthorized {
-		header.Set(authenticateHeader, sessionChallenge)
+		header.Set("WWW-Authenticate", "Session")
 	}
 	w.WriteHeader(status)
 	writeCommitted(w, body)
@@ -63,7 +58,7 @@ func (h *Handlers) reportAlways(r *http.Request, route string, err error) {
 }
 
 func (h *Handlers) emitFailure(ctx context.Context, route string, err error) {
-	h.config.Logger.ErrorContext(ctx, "request failed", routeAttribute, route)
+	h.config.Logger.ErrorContext(ctx, "request failed", "route", route)
 	if h.config.OnError != nil {
 		h.config.OnError(ctx, err)
 	}

@@ -15,7 +15,6 @@ const (
 	refreshRoute       = "refresh"
 	logoutAllRoute     = "logout_all"
 	invalidGrantDetail = "Invalid credentials"
-	userIDFormat       = `{"userId":%d}`
 )
 
 func (h *Handlers) Login() http.Handler {
@@ -130,5 +129,5 @@ func (h *Handlers) writeGrant(w http.ResponseWriter, grant session.Grant) {
 	w.Header().Set(contentTypeHeader, jsonMediaType)
 	w.Header().Set(cacheControlHeader, sessionCachePolicy)
 	w.WriteHeader(http.StatusOK)
-	writeCommitted(w, fmt.Appendf(nil, userIDFormat, grant.UserID))
+	writeCommitted(w, fmt.Appendf(nil, `{"userId":%d}`, grant.UserID))
 }

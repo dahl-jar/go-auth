@@ -118,7 +118,11 @@ func (f *fixture) advance(d time.Duration) { f.seconds.Add(int64(d / time.Second
 
 func (f *fixture) seed(t *testing.T, makeUser func(string) postgresstoretest.User) (int64, session.LoginInput) {
 	t.Helper()
-	plain := " " + rand.Text() + " "
+	return f.seedWithPassword(t, makeUser, " "+rand.Text()+" ")
+}
+
+func (f *fixture) seedWithPassword(t *testing.T, makeUser func(string) postgresstoretest.User, plain string) (int64, session.LoginInput) {
+	t.Helper()
 	hash, err := f.passwords.Hash(t.Context(), plain)
 	must(t, err)
 	user := makeUser(hash)

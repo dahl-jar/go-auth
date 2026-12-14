@@ -126,7 +126,7 @@ Use distinct, valid cookie names. `NewHandlers` returns an error for invalid set
 
 Both cookies use `Secure`, `HttpOnly` and the configured `SameSite` value and omit `Domain`. With `remember: false`, both omit `Expires` and `Max-Age`, while with `remember: true`, both expire at the refresh deadline, which refresh keeps. Clearing a cookie sets an empty value and `Max-Age=0` with the same name, path and attributes.
 
-When a request has no refresh cookie or more than one, `Refresh` answers 401 and clears both cookies. `Logout` revokes each different refresh cookie value it receives, up to 8. When an application shares its registrable domain with less-trusted subdomains, set `RefreshCookieName` with the `__Host-` prefix and `RefreshPath` to `/`. A sibling subdomain can set a `__Secure-` cookie for the whole domain, which this setting prevents.
+When a request has no refresh cookie or more than one, `Refresh` answers 401 and clears both cookies. `Logout` revokes each different refresh cookie value it receives, up to 8. `RequireUser` answers 401 when a request has more than one access cookie. When an application shares its registrable domain with less-trusted subdomains, set `RefreshCookieName` with the `__Host-` prefix and `RefreshPath` to `/`. A sibling subdomain can set a `__Secure-` cookie for the whole domain, which this setting prevents.
 
 ### Responses
 
@@ -150,7 +150,7 @@ Every 401 response includes `WWW-Authenticate: Session`, which is the authentica
 | Method other than POST on an action | 405 | `Method not allowed`, `Allow: POST` |
 | Unexpected error from the store, hasher or token issuer, other than failed session revocation on a reused refresh token | 500 | `An unexpected error occurred` |
 
-When session revocation fails on a reused refresh token, `Refresh` answers 401 with cleared cookies. It still logs `request failed` at Error level with the route and without error text, and calls `Config.OnError` even when cancelled. On every other unexpected error, `session-http` answers 500 and reports the failure the same way. However, every other cancelled request writes no response body, writes no log line and makes no `Config.OnError` call.
+When session revocation fails on a reused refresh token, `Refresh` answers 401 with cleared cookies. It still logs `request failed` at Error level with the route and without error text, and calls `Config.OnError` even when cancelled. On every other unexpected error, `session-http` answers 500 and reports the failure the same way. However, when the caller cancels a request that fails with any other unexpected error, `session-http` writes no problem body, writes no error line and makes no `Config.OnError` call.
 
 When `RequireUser` refuses access, it logs `refused request` once at Debug level with the reason `missing access cookie` or `invalid access token`, while a cross-site refusal (403) writes no log line.
 
