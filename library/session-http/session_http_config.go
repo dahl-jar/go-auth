@@ -63,47 +63,47 @@ func NewHandlers(config Config) (*Handlers, error) {
 	return &Handlers{config: config, crossOrigin: policy}, nil
 }
 
-func (c Config) validate() error {
-	if c.Sessions == nil {
+func (config Config) validate() error {
+	if config.Sessions == nil {
 		return errMissingSessions
 	}
-	if !strings.HasPrefix(c.RefreshPath, "/") {
+	if !strings.HasPrefix(config.RefreshPath, "/") {
 		return errRefreshPath
 	}
-	if c.SameSite != http.SameSiteStrictMode && c.SameSite != http.SameSiteLaxMode {
+	if config.SameSite != http.SameSiteStrictMode && config.SameSite != http.SameSiteLaxMode {
 		return errSameSite
 	}
-	if c.MaxBodyBytes < 0 {
+	if config.MaxBodyBytes < 0 {
 		return errMaxBodyBytes
 	}
-	return c.validateCookies()
+	return config.validateCookies()
 }
 
-func (c Config) validateCookies() error {
-	cookie := &http.Cookie{Name: c.AccessCookieName, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+func (config Config) validateCookies() error {
+	cookie := &http.Cookie{Name: config.AccessCookieName, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
 	if err := cookie.Valid(); err != nil {
 		return errAccessCookieName
 	}
-	cookie.Name = c.RefreshCookieName
+	cookie.Name = config.RefreshCookieName
 	if err := cookie.Valid(); err != nil {
 		return errRefreshCookieName
 	}
-	if c.AccessCookieName == c.RefreshCookieName {
+	if config.AccessCookieName == config.RefreshCookieName {
 		return errEqualCookieNames
 	}
-	if c.RefreshPath != "/" && len(c.RefreshCookieName) >= len(hostCookiePrefix) &&
-		strings.EqualFold(c.RefreshCookieName[:len(hostCookiePrefix)], hostCookiePrefix) {
+	if config.RefreshPath != "/" && len(config.RefreshCookieName) >= len(hostCookiePrefix) &&
+		strings.EqualFold(config.RefreshCookieName[:len(hostCookiePrefix)], hostCookiePrefix) {
 		return errHostRefreshPath
 	}
-	cookie.Path = c.RefreshPath
+	cookie.Path = config.RefreshPath
 	if err := cookie.Valid(); err != nil {
 		return errRefreshPathBytes
 	}
 	return nil
 }
 
-func (h *Handlers) requireBuilt() {
-	if h == nil || h.crossOrigin == nil {
+func (handlers *Handlers) requireBuilt() {
+	if handlers == nil || handlers.crossOrigin == nil {
 		panic("sessionhttp: uninitialized handlers")
 	}
 }

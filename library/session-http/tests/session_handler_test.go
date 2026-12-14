@@ -15,227 +15,246 @@ import (
 )
 
 func TestShouldIssueSessionCookies(t *testing.T) {
-	f, id, input := verifiedFixture(t)
+	fixture, userID, input := verifiedFixture(t)
 	body := strings.Replace(credentials(t, input), `,"remember":false`, "", 1)
-	loginRequest := request(t, f, http.MethodPost, loginPath, body)
+	loginRequest := newRequest(t, fixture, http.MethodPost, loginPath, body)
 
-	signedIn := sendRequest(t, f.client, loginRequest)
+	signedIn := sendRequest(t, fixture.client, loginRequest)
 
-	tokens := f.wantSessionGrant(t, signedIn, id)
-	f.wantJar(t, protectedPath, map[string]string{accessName: tokens.access})
-	f.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
+	tokens := fixture.wantSessionGrant(t, signedIn, userID)
+	fixture.wantJar(t, protectedPath, map[string]string{accessName: tokens.access})
+	fixture.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
 }
 
 func TestShouldPreserveRememberedDeadline(t *testing.T) {
-	f, id, first, expires := rememberedSession(t)
-	f.advance(time.Minute)
+	fixture, userID, first, expires := rememberedSession(t)
+	fixture.advance(time.Minute)
 
-	rotated := f.post(t, refresh)
-	renewed := f.post(t, refresh)
+	rotated := fixture.post(t, refresh)
+	renewed := fixture.post(t, refresh)
 
-	f.wantRememberedRotations(t, id, expires, first, rotated, renewed)
+	fixture.wantRememberedRotations(t, userID, expires, first, rotated, renewed)
+}
+
+func customCookies() sessionhttp.Config {
+	return sessionhttp.Config{SameSite: http.SameSiteLaxMode, AccessCookieName: "sid", RefreshCookieName: "__Host-renew", RefreshPath: "/"}
 }
 
 func TestShouldRotateSessionCookies(t *testing.T) {
-	config := sessionhttp.Config{SameSite: http.SameSiteLaxMode, AccessCookieName: "sid", RefreshCookieName: "__Host-renew", RefreshPath: "/"}
-	f := newFixture(t, config)
-	id, input := f.seed(t, mocks.Verified)
-	first := f.wantCookieGrant(t, login(t, f, f.client, input), id, config, time.Time{})
+	config := customCookies()
+	fixture := newFixture(t, config)
+	userID, input := fixture.seed(t, mocks.Verified)
+	signedIn := login(t, fixture, fixture.client, input)
 
-	rotated := f.post(t, refresh)
+	rotated := fixture.post(t, refresh)
 
-	next := f.wantCookieGrant(t, rotated, id, config, time.Time{})
+	first := fixture.wantCookieGrant(t, signedIn, userID, config, time.Time{})
+	next := fixture.wantCookieGrant(t, rotated, userID, config, time.Time{})
 	wantRotation(t, first, next)
-	wantLogout(t, f.post(t, logout), config)
-	f.wantJar(t, refresh, nil)
+}
+
+func TestShouldClearCustomCookiesOnLogout(t *testing.T) {
+	config := customCookies()
+	fixture := newFixture(t, config)
+	_, input := fixture.seed(t, mocks.Verified)
+	login(t, fixture, fixture.client, input)
+
+	loggedOut := fixture.post(t, logout)
+
+	wantLogout(t, loggedOut, config)
+	fixture.wantJar(t, refresh, nil)
 }
 
 func TestShouldHideLoginFailureReason(t *testing.T) {
-	f, _, verifiedUser := verifiedFixture(t)
-	_, unverifiedUser := f.seed(t, mocks.Unverified)
+	fixture, _, verifiedUser := verifiedFixture(t)
+	_, unverifiedUser := fixture.seed(t, mocks.Unverified)
 	unknownUser := verifiedUser
 	unknownUser.Identifier = rand.Text()
 
-	unknownResponse := f.attemptLogin(t, unknownUser)
-	unverifiedResponse := f.attemptLogin(t, unverifiedUser)
+	unknownResponse := fixture.attemptLogin(t, unknownUser)
+	unverifiedResponse := fixture.attemptLogin(t, unverifiedUser)
 
 	wantProblem(t, unknownResponse, http.StatusUnauthorized, invalid, nil)
 	wantProblem(t, unverifiedResponse, http.StatusUnauthorized, invalid, nil)
 	wantSameResponse(t, unverifiedResponse, unknownResponse)
-	f.wantQuiet(t)
-	f.wantNoSessions(t)
+	fixture.wantQuiet(t)
+	fixture.wantNoSessions(t)
 }
 
 func TestShouldClearInvalidRefreshCookies(t *testing.T) {
 	for name, token := range map[string]string{"missing": "", "random": rand.Text()} {
 		t.Run("should clear "+name+" refresh", func(t *testing.T) {
-			f := newFixture(t, sessionhttp.Config{})
+			fixture := newFixture(t, sessionhttp.Config{})
 
-			rejected := f.postWithRefreshToken(t, refresh, token)
+			rejected := fixture.postWithRefreshToken(t, refresh, token)
 
-			f.wantInvalidRefresh(t, rejected)
+			fixture.wantInvalidRefresh(t, rejected)
 		})
 	}
 }
 
 func TestShouldEndOnlyTheSelectedSession(t *testing.T) {
-	f, id, selected, remaining := twoSessions(t)
+	fixture, userID, selected, remaining := twoSessions(t)
 
-	loggedOut := f.postWithRefreshToken(t, logout, selected.refreshToken)
+	loggedOut := fixture.postWithRefreshToken(t, logout, selected.refreshToken)
 
 	wantLogout(t, loggedOut, sessionhttp.Config{})
-	f.wantRevoked(t, selected.refreshToken)
-	f.wantRenewable(t, remaining.refreshToken, id)
+	fixture.wantRevoked(t, selected.refreshToken)
+	fixture.wantRenewable(t, remaining.refreshToken, userID)
 }
 
 func TestShouldClearCookiesWithoutAnActiveSession(t *testing.T) {
-	f := newFixture(t, sessionhttp.Config{})
+	fixture := newFixture(t, sessionhttp.Config{})
 
-	loggedOut := f.postWithRefreshToken(t, logout, "")
+	loggedOut := fixture.postWithRefreshToken(t, logout, "")
 
 	wantLogout(t, loggedOut, sessionhttp.Config{})
-	f.wantQuiet(t)
+	fixture.wantQuiet(t)
 }
 
 func TestShouldEndAllUserSessions(t *testing.T) {
-	f, _, first, second := twoSessions(t)
-	otherID, other := f.otherSession(t)
-	logoutRequest := f.withCookie(t, logoutAll, accessName, first.access)
+	fixture, _, first, second := twoSessions(t)
+	otherID, other := fixture.otherSession(t)
+	logoutRequest := fixture.withCookie(t, logoutAll, accessName, first.access)
 
-	loggedOut := sendRequest(t, f.server.Client(), logoutRequest)
+	loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
 	wantLogout(t, loggedOut, sessionhttp.Config{})
-	f.wantRevoked(t, first.refreshToken)
-	f.wantRevoked(t, second.refreshToken)
-	f.wantRenewable(t, other.refreshToken, otherID)
+	fixture.wantRevoked(t, first.refreshToken)
+	fixture.wantRevoked(t, second.refreshToken)
+	fixture.wantRenewable(t, other.refreshToken, otherID)
 }
 
 func TestShouldRequireAccessForLogoutEverywhere(t *testing.T) {
-	f, id, tokens := signedInFixture(t)
-	logoutRequest := f.withCookie(t, logoutAll, refreshName, tokens.refreshToken)
+	fixture, userID, tokens := signedInFixture(t)
+	logoutRequest := fixture.withCookie(t, logoutAll, refreshName, tokens.refreshToken)
 
-	denied := f.serveAccessRequest(logoutRequest)
+	denied := serveRequest(fixture.routes, logoutRequest)
 
-	f.wantRefusal(t, denied, missingAccess)
-	f.wantRenewable(t, tokens.refreshToken, id)
+	fixture.wantRefusal(t, denied, missingAccess)
+	fixture.wantRenewable(t, tokens.refreshToken, userID)
 }
 
 func TestShouldHideSessionFailures(t *testing.T) {
 	t.Run("should hide login read failure", func(t *testing.T) {
-		f := newFixture(t, sessionhttp.Config{})
-		loginRequest := f.withRoute(f.failingLogin(t), "login")
+		fixture := newFixture(t, sessionhttp.Config{})
+		loginRequest := fixture.withRoute(fixture.failingLogin(t), "login")
 
-		failed := serveRequest(f.handlers.Login(), loginRequest)
+		failed := serveRequest(fixture.handlers.Login(), loginRequest)
 
-		f.wantHiddenFailure(t, failed, "login", func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) })
+		fixture.wantHiddenFailure(t, failed, "login", func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) })
 	})
 	for _, tc := range []struct{ path, route string }{
 		{loginPath, "login"}, {refresh, "refresh"}, {logout, "logout"}, {protectedPath, "require_user"},
 	} {
 		t.Run("should hide closed pool on "+tc.route, func(t *testing.T) {
-			f := newFixture(t, sessionhttp.Config{})
-			req := f.withRoute(f.authenticatedRequest(t, tc.path), tc.route)
-			poolClosed := f.closedPool(t)
+			fixture := newFixture(t, sessionhttp.Config{})
+			request := fixture.withRoute(fixture.authenticatedRequest(t, tc.path), tc.route)
+			poolClosed := fixture.closedPool(t)
 
-			failed := serveRequest(f.server.Config.Handler, req)
+			failed := serveRequest(fixture.routes, request)
 
-			f.wantHiddenFailure(t, failed, tc.route, poolClosed)
+			fixture.wantHiddenFailure(t, failed, tc.route, poolClosed)
 		})
 	}
 	t.Run("should hide failed logout everywhere", func(t *testing.T) {
-		f := newFixture(t, sessionhttp.Config{})
-		logoutRequest := f.withRoute(f.authenticatedRequest(t, logoutAll), "logout_all")
-		f.exec(t, mocks.BlockTokenRevocation)
+		fixture := newFixture(t, sessionhttp.Config{})
+		logoutRequest := fixture.withRoute(fixture.authenticatedRequest(t, logoutAll), "logout_all")
+		fixture.exec(t, mocks.BlockTokenRevocation)
 
-		failed := serveRequest(f.handlers.LogoutAll(), logoutRequest)
+		failed := serveRequest(fixture.handlers.LogoutAll(), logoutRequest)
 
-		f.wantHiddenFailure(t, failed, "logout_all", blockedRevocation)
+		fixture.wantHiddenFailure(t, failed, "logout_all", blockedRevocation)
 	})
 	t.Run("should hide failure without an error callback", func(t *testing.T) {
-		f := newFixture(t, sessionhttp.Config{})
-		handlers := f.withoutErrorCallback(t)
-		loginRequest := f.failingLogin(t)
+		fixture := newFixture(t, sessionhttp.Config{})
+		handlers := fixture.withoutErrorCallback(t)
+		loginRequest := fixture.failingLogin(t)
 
 		failed := serveRequest(handlers.Login(), loginRequest)
 
 		wantProblem(t, failed, http.StatusInternalServerError, unexpected, nil)
-		f.wantLog(t, "ERROR", "request failed", "route", "login")
+		fixture.wantLog(t, "ERROR", "request failed", "route", "login")
 	})
 }
 
 func TestShouldIgnoreCancelledFailures(t *testing.T) {
-	f := newFixture(t, sessionhttp.Config{})
-	for name, req := range f.cancelledRequests(t) {
+	fixture := newFixture(t, sessionhttp.Config{})
+	for name, request := range fixture.closedPoolRequests(t) {
 		t.Run("should ignore cancelled "+name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(req.Context())
+			ctx, cancel := context.WithCancel(request.Context())
 			cancel()
-			f.resetReports()
+			fixture.resetReports()
 
-			cancelled := serveRequest(f.server.Config.Handler, req.WithContext(ctx))
+			cancelled := serveRequest(fixture.routes, request.WithContext(ctx))
 
-			f.wantCancelled(t, cancelled)
+			fixture.wantCancelled(t, cancelled)
 		})
 	}
 }
 
 func TestShouldReportFailedReplayRevocation(t *testing.T) {
-	f, id, tokens := signedInFixture(t)
-	replay, cancelOnWrite := f.replayRequest(t, id, tokens.refreshToken)
+	fixture, userID, tokens := signedInFixture(t)
+	replay, cancelOnWrite := fixture.replayRequest(t, userID, tokens.refreshToken)
 
-	f.handlers.Refresh().ServeHTTP(cancelOnWrite, replay)
+	fixture.handlers.Refresh().ServeHTTP(cancelOnWrite, replay)
 
-	f.wantReplayFailure(t, cancelOnWrite, id)
+	fixture.wantReplayFailure(t, cancelOnWrite, userID)
 }
 
 func TestShouldRejectDuplicateRefreshCookies(t *testing.T) {
-	f, id, victim := signedInFixture(t)
-	otherID, other := f.otherSession(t)
-	refreshRequest := f.withCookie(t, refresh, refreshName, other.refreshToken)
+	fixture, userID, victim := signedInFixture(t)
+	otherID, other := fixture.otherSession(t)
+	refreshRequest := fixture.withCookie(t, refresh, refreshName, other.refreshToken)
 	refreshRequest.AddCookie(&http.Cookie{Name: refreshName, Value: victim.refreshToken})
 
-	rejected := sendRequest(t, f.server.Client(), refreshRequest)
+	rejected := sendRequest(t, fixture.server.Client(), refreshRequest)
 
-	f.wantInvalidRefresh(t, rejected)
-	f.wantRenewable(t, victim.refreshToken, id)
-	f.wantRenewable(t, other.refreshToken, otherID)
+	fixture.wantInvalidRefresh(t, rejected)
+	fixture.wantRenewable(t, victim.refreshToken, userID)
+	fixture.wantRenewable(t, other.refreshToken, otherID)
 }
 
 func TestShouldLogoutEveryRefreshCookie(t *testing.T) {
-	f, _, victim := signedInFixture(t)
-	logoutRequest := f.logoutRequest(t, rand.Text(), victim.refreshToken)
+	fixture, _, victim := signedInFixture(t)
+	logoutRequest := fixture.logoutRequest(t, rand.Text(), victim.refreshToken)
 
-	loggedOut := sendRequest(t, f.server.Client(), logoutRequest)
+	loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
 	wantLogout(t, loggedOut, sessionhttp.Config{})
-	f.wantRevoked(t, victim.refreshToken)
+	fixture.wantRevoked(t, victim.refreshToken)
 }
 
 func TestShouldLogoutRepeatedTokenOnce(t *testing.T) {
-	f, _, tokens := signedInFixture(t)
-	logoutRequest := f.logoutRequest(t, tokens.refreshToken, tokens.refreshToken, tokens.refreshToken)
+	fixture, _, tokens := signedInFixture(t)
+	logoutRequest := fixture.logoutRequest(t, tokens.refreshToken, tokens.refreshToken, tokens.refreshToken)
+	transactions := fixture.store.transactions.Load()
 
-	loggedOut := f.logoutWithTransactionLimit(logoutRequest)
+	loggedOut := serveRequest(fixture.handlers.Logout(), logoutRequest)
 
 	wantLogout(t, loggedOut, sessionhttp.Config{})
-	f.wantRevoked(t, tokens.refreshToken)
+	fixture.wantTransactions(t, transactions+1)
+	fixture.wantRevoked(t, tokens.refreshToken)
 }
 
 func TestShouldLimitDistinctLogoutTokens(t *testing.T) {
 	const limit = 8
-	for _, tc := range []struct {
-		name  string
-		count int
-	}{
-		{"should accept eight different values", limit},
-		{"should reject nine before revocation", limit + 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, id, tokens := signedInFixture(t)
-			logoutRequest := f.distinctLogoutRequest(t, tokens.refreshToken, tc.count)
+	t.Run("should accept eight different values", func(t *testing.T) {
+		fixture, _, tokens := signedInFixture(t)
+		logoutRequest := fixture.distinctLogoutRequest(t, tokens.refreshToken, limit)
 
-			result := sendRequest(t, f.server.Client(), logoutRequest)
+		loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
-			f.wantLogoutLimit(t, result, tokens.refreshToken, id, tc.count == limit)
-		})
-	}
+		wantLogout(t, loggedOut, sessionhttp.Config{})
+		fixture.wantRevoked(t, tokens.refreshToken)
+	})
+	t.Run("should reject nine before revocation", func(t *testing.T) {
+		fixture, userID, tokens := signedInFixture(t)
+		logoutRequest := fixture.distinctLogoutRequest(t, tokens.refreshToken, limit+1)
+
+		rejected := sendRequest(t, fixture.server.Client(), logoutRequest)
+
+		wantProblem(t, rejected, http.StatusBadRequest, "Too many refresh cookies", nil)
+		fixture.wantRenewable(t, tokens.refreshToken, userID)
+	})
 }

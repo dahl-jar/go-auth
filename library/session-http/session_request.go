@@ -21,61 +21,61 @@ type loginRequest struct {
 }
 
 func requireJSONPost(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			writeProblem(w, http.StatusMethodNotAllowed, "Method not allowed")
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", http.MethodPost)
+			writeProblem(writer, http.StatusMethodNotAllowed, "Method not allowed")
 			return
 		}
-		if !requireJSON(w, r) {
+		if !requireJSON(writer, request) {
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(writer, request)
 	})
 }
 
-func requireJSON(w http.ResponseWriter, r *http.Request) bool {
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get(contentTypeHeader))
+func requireJSON(writer http.ResponseWriter, request *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(request.Header.Get(contentTypeHeader))
 	if err != nil || mediaType != jsonMediaType {
-		writeProblem(w, http.StatusUnsupportedMediaType, "Unsupported media type")
+		writeProblem(writer, http.StatusUnsupportedMediaType, "Unsupported media type")
 		return false
 	}
 	return true
 }
 
-func (h *Handlers) readLogin(w http.ResponseWriter, r *http.Request) (session.LoginInput, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.config.MaxBodyBytes))
+func (handlers *Handlers) readLogin(writer http.ResponseWriter, request *http.Request) (session.LoginInput, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, handlers.config.MaxBodyBytes))
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		writeProblem(w, http.StatusRequestEntityTooLarge, "Request body too large")
+		writeProblem(writer, http.StatusRequestEntityTooLarge, "Request body too large")
 		return session.LoginInput{}, false
 	}
 	if err != nil {
-		h.fail(w, r, loginRoute, err)
+		handlers.fail(writer, request, loginRoute, err)
 		return session.LoginInput{}, false
 	}
 	input, ok := decodeLogin(body)
 	if !ok {
-		writeProblem(w, http.StatusBadRequest, "Malformed request body")
+		writeProblem(writer, http.StatusBadRequest, "Malformed request body")
 	}
 	return input, ok
 }
 
 func decodeLogin(body []byte) (session.LoginInput, bool) {
-	var request loginRequest
+	var login loginRequest
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
+	if err := decoder.Decode(&login); err != nil {
 		return session.LoginInput{}, false
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return session.LoginInput{}, false
 	}
-	if strings.TrimSpace(request.Identifier) == "" || request.Password == "" {
+	if strings.TrimSpace(login.Identifier) == "" || login.Password == "" {
 		return session.LoginInput{}, false
 	}
 	return session.LoginInput{
-		Identifier: request.Identifier,
-		Password:   request.Password,
-		Remember:   request.Remember,
+		Identifier: login.Identifier,
+		Password:   login.Password,
+		Remember:   login.Remember,
 	}, true
 }

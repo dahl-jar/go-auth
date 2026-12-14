@@ -88,15 +88,15 @@ func mountSessions(mux *http.ServeMux, sessions *session.Service) error {
 	return nil
 }
 
-func currentUser(w http.ResponseWriter, r *http.Request) {
-	id, ok := sessionhttp.UserID(r.Context())
+func currentUser(writer http.ResponseWriter, request *http.Request) {
+	userID, ok := sessionhttp.UserID(request.Context())
 	if !ok {
-		w.Header().Set("WWW-Authenticate", "Session")
-		w.WriteHeader(http.StatusUnauthorized)
+		writer.Header().Set("WWW-Authenticate", "Session")
+		writer.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	w.Header().Set("X-User-ID", strconv.FormatInt(id, 10))
-	w.WriteHeader(http.StatusNoContent)
+	writer.Header().Set("X-User-ID", strconv.FormatInt(userID, 10))
+	writer.WriteHeader(http.StatusNoContent)
 }
 ```
 

@@ -15,19 +15,28 @@ const (
 )
 
 func TestShouldPassVerifiedUserID(t *testing.T) {
-	f, id, tokens := signedInFixture(t)
-	customHandler, customRequest, calls := f.customAccessRequest(t, id, tokens.access)
-	defaultRequest := f.withCookie(t, protectedPath, accessName, tokens.access)
-	_, alreadyAuthenticated := sessionhttp.UserID(defaultRequest.Context())
+	t.Run("should pass the user ID to the protected handler", func(t *testing.T) {
+		fixture, userID, tokens := signedInFixture(t)
+		request := fixture.withCookie(t, protectedPath, accessName, tokens.access)
 
-	customResponse := serveRequest(customHandler, customRequest)
-	defaultResponse := sendRequest(t, f.server.Client(), defaultRequest)
+		served := sendRequest(t, fixture.server.Client(), request)
 
-	wantCustomAccess(t, customResponse, customRequest, *calls)
-	if alreadyAuthenticated {
-		t.Fatal("unexpected user before authentication")
-	}
-	f.wantProtectedUser(t, defaultResponse, id)
+		fixture.wantProtectedUser(t, served, userID)
+	})
+	t.Run("should keep the parent context with a custom cookie name", func(t *testing.T) {
+		const customName = "sid"
+		fixture, userID, tokens := signedInFixture(t)
+		handlers := fixture.buildHandlers(t, sessionhttp.Config{AccessCookieName: customName})
+		next := new(recordingHandler)
+		parentValue := userID + 1
+		request := fixture.withCookie(t, protectedPath, customName, tokens.access)
+		request = request.WithContext(parentContext{request.Context(), parentValue})
+
+		served := serveRequest(handlers.RequireUser(next), request)
+
+		wantUserPassed(t, served, next, userID, parentValue)
+		wantNoUser(t, request)
+	})
 }
 
 func TestShouldDenyInvalidAccess(t *testing.T) {
@@ -36,65 +45,66 @@ func TestShouldDenyInvalidAccess(t *testing.T) {
 		{"malformed token", "malformed", invalidAccess},
 	} {
 		t.Run("should deny "+tc.name, func(t *testing.T) {
-			f := newFixture(t, sessionhttp.Config{})
-			req := f.withCookie(t, protectedPath, accessName, tc.token)
+			fixture := newFixture(t, sessionhttp.Config{})
+			request := fixture.withCookie(t, protectedPath, accessName, tc.token)
 
-			denied := f.serveAccessRequest(req)
+			denied := serveRequest(fixture.routes, request)
 
-			f.wantRefusal(t, denied, tc.reason)
+			fixture.wantRefusal(t, denied, tc.reason)
 		})
 	}
 	t.Run("should deny old credential version", func(t *testing.T) {
-		f, id, tokens := signedInFixture(t)
-		f.exec(t, mocks.BumpCredentialVersion, id)
-		req := f.withCookie(t, protectedPath, accessName, tokens.access)
+		fixture, userID, tokens := signedInFixture(t)
+		fixture.exec(t, mocks.BumpCredentialVersion, userID)
+		request := fixture.withCookie(t, protectedPath, accessName, tokens.access)
 
-		denied := f.serveAccessRequest(req)
+		denied := serveRequest(fixture.routes, request)
 
-		f.wantRefusal(t, denied, invalidAccess)
+		fixture.wantRefusal(t, denied, invalidAccess)
 	})
 }
 
 func TestShouldRejectDuplicateAccessCookies(t *testing.T) {
 	config := sessionhttp.Config{AccessCookieName: "sid"}
-	f := newFixture(t, config)
-	first, second := f.twoUsers(t, config)
+	fixture := newFixture(t, config)
+	first, second := fixture.twoUsers(t, config)
 
 	for _, path := range []string{protectedPath, logoutAll} {
 		t.Run("should refuse duplicate cookies on "+path, func(t *testing.T) {
-			req := f.withCookie(t, path, config.AccessCookieName, first.tokens.access)
-			req.AddCookie(&http.Cookie{Name: config.AccessCookieName, Value: second.tokens.access})
+			request := fixture.withCookie(t, path, config.AccessCookieName, first.tokens.access)
+			request.AddCookie(&http.Cookie{Name: config.AccessCookieName, Value: second.tokens.access})
+			fixture.resetReports()
 
-			denied := f.serveAccessRequest(req)
+			denied := serveRequest(fixture.routes, request)
 
-			f.wantRefusal(t, denied, invalidAccess)
+			fixture.wantRefusal(t, denied, invalidAccess)
 		})
 	}
 
-	f.wantBothRenewable(t, config, first, second)
+	fixture.wantBothRenewable(t, config, first, second)
 }
 
 func TestShouldRejectCrossSiteRequests(t *testing.T) {
-	f, input := browserFixture(t)
+	fixture, input := browserFixture(t)
 	for _, path := range []string{loginPath, refresh, logout, logoutAll, protectedPath} {
 		t.Run("should refuse cross-site POST "+path, func(t *testing.T) {
-			req := f.crossSiteRequest(t, path, credentials(t, input))
+			request := fixture.crossSiteRequest(t, path, credentials(t, input))
 
-			denied := serveRequest(f.server.Config.Handler, req)
+			denied := serveRequest(fixture.routes, request)
 
-			f.wantCrossSiteDenied(t, denied)
+			fixture.wantCrossSiteDenied(t, denied)
 		})
 	}
 }
 
 func TestShouldAllowTrustedOrigins(t *testing.T) {
-	f, id, input := trustedOriginFixture(t)
-	loginRequest := f.trustedRequest(t, loginPath, credentials(t, input))
-	protectedRequest := f.trustedRequest(t, protectedPath, "")
+	fixture, userID, input := trustedOriginFixture(t)
+	loginRequest := fixture.trustedRequest(t, loginPath, credentials(t, input))
+	protectedRequest := fixture.trustedRequest(t, protectedPath, "")
 
-	signedIn := sendRequest(t, f.client, loginRequest)
-	protectedResponse := sendRequest(t, f.client, protectedRequest)
+	signedIn := sendRequest(t, fixture.client, loginRequest)
+	protectedResponse := sendRequest(t, fixture.client, protectedRequest)
 
-	f.wantSessionGrant(t, signedIn, id)
-	f.wantProtectedUser(t, protectedResponse, id)
+	fixture.wantSessionGrant(t, signedIn, userID)
+	fixture.wantProtectedUser(t, protectedResponse, userID)
 }

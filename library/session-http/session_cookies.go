@@ -8,34 +8,36 @@ import (
 
 const deleteCookieAge = -1
 
-func (h *Handlers) cookie(name, path string) *http.Cookie {
-	c := &http.Cookie{Name: name, Path: path, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
-	if h.config.SameSite == http.SameSiteLaxMode {
-		c.SameSite = http.SameSiteLaxMode
+func (handlers *Handlers) cookie(name, path string) *http.Cookie {
+	cookie := &http.Cookie{Name: name, Path: path, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if handlers.config.SameSite == http.SameSiteLaxMode {
+		cookie.SameSite = http.SameSiteLaxMode
 	}
-	return c
+	return cookie
 }
 
-func (h *Handlers) cookies() (access, refresh *http.Cookie) {
-	return h.cookie(h.config.AccessCookieName, "/"), h.cookie(h.config.RefreshCookieName, h.config.RefreshPath)
+func (handlers *Handlers) cookies() (access, refresh *http.Cookie) {
+	access = handlers.cookie(handlers.config.AccessCookieName, "/")
+	refresh = handlers.cookie(handlers.config.RefreshCookieName, handlers.config.RefreshPath)
+	return access, refresh
 }
 
-func (h *Handlers) setCookies(w http.ResponseWriter, grant session.Grant) {
-	access, refresh := h.cookies()
+func (handlers *Handlers) setCookies(writer http.ResponseWriter, grant session.Grant) {
+	access, refresh := handlers.cookies()
 	access.Value = grant.AccessToken
 	refresh.Value = grant.RefreshToken
 	if grant.Persistent {
 		access.Expires = grant.RefreshExpiresAt
 		refresh.Expires = grant.RefreshExpiresAt
 	}
-	http.SetCookie(w, access)
-	http.SetCookie(w, refresh)
+	http.SetCookie(writer, access)
+	http.SetCookie(writer, refresh)
 }
 
-func (h *Handlers) clearCookies(w http.ResponseWriter) {
-	access, refresh := h.cookies()
+func (handlers *Handlers) clearCookies(writer http.ResponseWriter) {
+	access, refresh := handlers.cookies()
 	access.MaxAge = deleteCookieAge
 	refresh.MaxAge = deleteCookieAge
-	http.SetCookie(w, access)
-	http.SetCookie(w, refresh)
+	http.SetCookie(writer, access)
+	http.SetCookie(writer, refresh)
 }
