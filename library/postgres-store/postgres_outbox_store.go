@@ -29,15 +29,15 @@ var rescheduleOutboxMessage string
 
 func NewOutboxStore(pool *pgxpool.Pool) *OutboxStore { return &OutboxStore{pool: pool} }
 
-func (s *OutboxStore) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Claim, bool, error) {
-	if s == nil || s.pool == nil {
+func (store *OutboxStore) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Claim, bool, error) {
+	if store == nil || store.pool == nil {
 		return outbox.Claim{}, false, errUninitializedStore
 	}
 	var claim outbox.Claim
-	var remainingMicros int64
-	m := &claim.Message
-	err := s.pool.QueryRow(ctx, claimDueMessage, int64(hold.Base), int64(hold.InitialRetry), int64(hold.MaxRetry)).Scan(
-		&m.ID, &m.Kind, &m.Recipient, &claim.SealedToken, &m.ExpiresAt, &claim.Attempt, &remainingMicros,
+	var remainingMicroseconds int64
+	message := &claim.Message
+	err := store.pool.QueryRow(ctx, claimDueMessage, int64(hold.Base), int64(hold.InitialRetry), int64(hold.MaxRetry)).Scan(
+		&message.ID, &message.Kind, &message.Recipient, &claim.SealedToken, &message.ExpiresAt, &claim.Attempt, &remainingMicroseconds,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return outbox.Claim{}, false, nil
@@ -45,23 +45,23 @@ func (s *OutboxStore) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Cl
 	if err != nil {
 		return outbox.Claim{}, false, err
 	}
-	m.ExpiresAt = m.ExpiresAt.UTC()
-	claim.Remaining = time.Duration(remainingMicros) * time.Microsecond
+	message.ExpiresAt = message.ExpiresAt.UTC()
+	claim.Remaining = time.Duration(remainingMicroseconds) * time.Microsecond
 	return claim, true, nil
 }
 
-func (s *OutboxStore) Delete(ctx context.Context, id int64) error {
-	if s == nil || s.pool == nil {
+func (store *OutboxStore) Delete(ctx context.Context, messageID int64) error {
+	if store == nil || store.pool == nil {
 		return errUninitializedStore
 	}
-	_, err := s.pool.Exec(ctx, deleteOutboxMessage, id)
+	_, err := store.pool.Exec(ctx, deleteOutboxMessage, messageID)
 	return err
 }
 
-func (s *OutboxStore) Reschedule(ctx context.Context, id, attempt int64, wait time.Duration) error {
-	if s == nil || s.pool == nil {
+func (store *OutboxStore) Reschedule(ctx context.Context, messageID, attempt int64, wait time.Duration) error {
+	if store == nil || store.pool == nil {
 		return errUninitializedStore
 	}
-	_, err := s.pool.Exec(ctx, rescheduleOutboxMessage, id, attempt, int64(wait))
+	_, err := store.pool.Exec(ctx, rescheduleOutboxMessage, messageID, attempt, int64(wait))
 	return err
 }

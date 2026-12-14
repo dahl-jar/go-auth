@@ -13,10 +13,10 @@ type Publisher struct {
 
 var _ outbox.Publisher = (*Publisher)(nil)
 
-func (p *Publisher) Publish(ctx context.Context, message outbox.Message) error {
-	p.Calls = append(p.Calls, message)
-	if p.OnPublish != nil {
-		return p.OnPublish(ctx)
+func (publisher *Publisher) Publish(ctx context.Context, message outbox.Message) error {
+	publisher.Calls = append(publisher.Calls, message)
+	if publisher.OnPublish != nil {
+		return publisher.OnPublish(ctx)
 	}
 	return nil
 }

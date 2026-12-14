@@ -39,13 +39,13 @@ type User struct {
 }
 type schema string
 
-func (s schema) Hash() (string, error) {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:]), nil
+func (script schema) Hash() (string, error) {
+	checksum := sha256.Sum256([]byte(script))
+	return hex.EncodeToString(checksum[:]), nil
 }
 
-func (s schema) Migrate(ctx context.Context, db *sql.DB, _ pgtestdb.Config) error {
-	_, err := db.ExecContext(ctx, string(s))
+func (script schema) Migrate(ctx context.Context, database *sql.DB, _ pgtestdb.Config) error {
+	_, err := database.ExecContext(ctx, string(script))
 	return err
 }
 
@@ -58,8 +58,8 @@ func required(tb testing.TB, key string) string {
 	return value
 }
 
-func validOptions(raw string) bool {
-	options, err := url.ParseQuery(raw)
+func validOptions(query string) bool {
+	options, err := url.ParseQuery(query)
 	if err != nil {
 		return false
 	}
@@ -73,18 +73,18 @@ func validOptions(raw string) bool {
 
 func configFor(tb testing.TB) pgtestdb.Config {
 	tb.Helper()
-	raw := required(tb, databaseURL)
+	connectionURL := required(tb, databaseURL)
 	password := required(tb, passwordVariable)
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "postgres" && u.Scheme != "postgresql" {
+	parsedURL, err := url.Parse(connectionURL)
+	if err != nil || parsedURL.Scheme != "postgres" && parsedURL.Scheme != "postgresql" {
 		tb.Fatal(invalidURL)
 	}
-	_, hasPassword := u.User.Password()
-	database := strings.TrimPrefix(u.Path, "/")
-	if !validOptions(u.RawQuery) || hasPassword || u.User.Username() == "" || u.Hostname() == "" || u.Port() == "" || database == "" {
+	_, hasPassword := parsedURL.User.Password()
+	database := strings.TrimPrefix(parsedURL.Path, "/")
+	if !validOptions(parsedURL.RawQuery) || hasPassword || parsedURL.User.Username() == "" || parsedURL.Hostname() == "" || parsedURL.Port() == "" || database == "" {
 		tb.Fatal(invalidURL)
 	}
-	return pgtestdb.Config{DriverName: "pgx", Host: u.Hostname(), Port: u.Port(), User: u.User.Username(), Password: password, Database: database, Options: u.RawQuery}
+	return pgtestdb.Config{DriverName: "pgx", Host: parsedURL.Hostname(), Port: parsedURL.Port(), User: parsedURL.User.Username(), Password: password, Database: database, Options: parsedURL.RawQuery}
 }
 
 func NewPool(tb testing.TB) *pgxpool.Pool {
@@ -100,12 +100,12 @@ func NewEmptyPool(tb testing.TB) *pgxpool.Pool {
 func newPool(tb testing.TB, script schema) *pgxpool.Pool {
 	tb.Helper()
 	clone := pgtestdb.Custom(tb, configFor(tb), script)
-	cfg, err := pgxpool.ParseConfig(clone.URL())
+	config, err := pgxpool.ParseConfig(clone.URL())
 	if err != nil {
 		tb.Fatal(invalidURL)
 	}
-	cfg.MaxConns = contenders
-	pool, err := pgxpool.NewWithConfig(tb.Context(), cfg)
+	config.MaxConns = contenders
+	pool, err := pgxpool.NewWithConfig(tb.Context(), config)
 	if err != nil {
 		tb.Fatal("cannot open database pool")
 	}
@@ -125,10 +125,10 @@ func timestamp(enabled bool) *time.Time {
 
 func InsertUser(tb testing.TB, pool *pgxpool.Pool, user User) int64 {
 	tb.Helper()
-	var id int64
-	err := pool.QueryRow(tb.Context(), seedUser, user.Username, user.Email, user.PasswordHash, timestamp(user.EmailVerified), timestamp(user.Deleted), user.CredentialVersion).Scan(&id)
+	var userID int64
+	err := pool.QueryRow(tb.Context(), seedUser, user.Username, user.Email, user.PasswordHash, timestamp(user.EmailVerified), timestamp(user.Deleted), user.CredentialVersion).Scan(&userID)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return id
+	return userID
 }

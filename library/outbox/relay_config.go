@@ -33,38 +33,38 @@ type RelayConfig struct {
 
 var _ slog.LogValuer = RelayConfig{}
 
-func (c RelayConfig) LogValue() slog.Value {
+func (config RelayConfig) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
 }
 
-func jitter(wait time.Duration) time.Duration {
-	half := wait / 2
-	sample, err := rand.Int(rand.Reader, big.NewInt(int64(wait-half+1)))
+func jitter(retryDelay time.Duration) time.Duration {
+	halfDelay := retryDelay / 2
+	sample, err := rand.Int(rand.Reader, big.NewInt(int64(retryDelay-halfDelay+1)))
 	if err != nil {
-		return wait
+		return retryDelay
 	}
-	return half + time.Duration(sample.Int64())
+	return halfDelay + time.Duration(sample.Int64())
 }
 
-func (c RelayConfig) validate() error {
+func (config RelayConfig) validate() error {
 	switch {
-	case c.Store == nil:
+	case config.Store == nil:
 		return errors.New("outbox: store is required")
-	case c.Publisher == nil:
+	case config.Publisher == nil:
 		return errors.New("outbox: publisher is required")
-	case c.PollInterval < minimumDuration:
+	case config.PollInterval < minimumDuration:
 		return errors.New("outbox: poll interval must be at least 1ms")
-	case c.InitialRetry < minimumDuration:
+	case config.InitialRetry < minimumDuration:
 		return errors.New("outbox: initial retry must be at least 1ms")
-	case c.MaxRetry < minimumDuration:
+	case config.MaxRetry < minimumDuration:
 		return errors.New("outbox: maximum retry must be at least 1ms")
-	case c.PublishTimeout < minimumDuration:
+	case config.PublishTimeout < minimumDuration:
 		return errors.New("outbox: publish timeout must be at least 1ms")
-	case c.PublishTimeout > maxPublishTimeout:
+	case config.PublishTimeout > maxPublishTimeout:
 		return errors.New("outbox: publish timeout must be at most 2562047h47m6.854775807s")
-	case c.MaxRetry < c.InitialRetry:
+	case config.MaxRetry < config.InitialRetry:
 		return errors.New("outbox: maximum retry must equal or exceed initial retry")
-	case c.PauseAfter < 1:
+	case config.PauseAfter < 1:
 		return errors.New("outbox: pause after must be at least 1")
 	}
 	return nil

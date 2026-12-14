@@ -56,23 +56,23 @@ type Service struct {
 	tokens *opaquetoken.Hasher
 }
 
-func (c Config) validate() error {
+func (config Config) validate() error {
 	switch {
-	case c.Store == nil:
+	case config.Store == nil:
 		return errors.New("session: missing session store")
-	case c.Passwords == nil:
+	case config.Passwords == nil:
 		return errors.New("session: missing password hasher")
-	case c.AccessTokens == nil:
+	case config.AccessTokens == nil:
 		return errors.New("session: missing access tokens")
-	case len(c.TokenHashKey) < opaquetoken.MinKeyBytes:
+	case len(config.TokenHashKey) < opaquetoken.MinKeyBytes:
 		return fmt.Errorf("session: token hash key requires %d bytes or more", opaquetoken.MinKeyBytes)
-	case c.RememberedLifetime < 0:
+	case config.RememberedLifetime < 0:
 		return errors.New("session: negative remembered lifetime")
-	case c.RememberedLifetime < minLifetime:
+	case config.RememberedLifetime < minLifetime:
 		return errors.New("session: remembered lifetime requires at least one second")
-	case c.SessionLifetime < 0:
+	case config.SessionLifetime < 0:
 		return errors.New("session: negative session lifetime")
-	case c.SessionLifetime < minLifetime:
+	case config.SessionLifetime < minLifetime:
 		return errors.New("session: session lifetime requires at least one second")
 	}
 	return nil
@@ -102,121 +102,121 @@ func NewService(config Config) (*Service, error) {
 	return &Service{config: config, tokens: tokens}, nil
 }
 
-func (s *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
+func (service *Service) Login(ctx context.Context, input LoginInput) (Grant, error) {
 	input.Identifier = strings.TrimSpace(input.Identifier)
-	verified, replacement, err := s.authenticate(ctx, input)
+	verifiedUser, replacementHash, err := service.authenticate(ctx, input)
 	if err != nil {
 		return Grant{}, err
 	}
-	var result Grant
-	err = s.config.Store.InTransaction(ctx, func(tx Tx) error {
-		user, err := s.confirm(ctx, tx, input.Identifier, verified, replacement)
+	var grant Grant
+	err = service.config.Store.InTransaction(ctx, func(transaction Tx) error {
+		user, err := service.confirm(ctx, transaction, input.Identifier, verifiedUser, replacementHash)
 		if err != nil {
 			return err
 		}
-		now := s.config.Now()
-		lifetime := s.config.SessionLifetime
+		now := service.config.Now()
+		lifetime := service.config.SessionLifetime
 		if input.Remember {
-			lifetime = s.config.RememberedLifetime
+			lifetime = service.config.RememberedLifetime
 		}
 		expires := now.Add(lifetime).Truncate(time.Microsecond)
-		row := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember}
-		result, _, err = s.grant(ctx, tx, row, user.CredentialVersion)
+		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember}
+		grant, _, err = service.grant(ctx, transaction, newToken, user.CredentialVersion)
 		return err
 	})
 	if err != nil {
 		return Grant{}, err
 	}
-	s.config.Logger.InfoContext(ctx, "logged in", userKey, result.UserID)
-	return result, nil
+	service.config.Logger.InfoContext(ctx, "logged in", userKey, grant.UserID)
+	return grant, nil
 }
 
-func (s *Service) authenticate(ctx context.Context, input LoginInput) (StoredUser, string, error) {
+func (service *Service) authenticate(ctx context.Context, input LoginInput) (StoredUser, string, error) {
 	identifier := input.Identifier
 	var user StoredUser
 	err := ErrUserNotFound
 	if utf8.ValidString(identifier) && !strings.ContainsRune(identifier, '\x00') {
-		user, err = s.config.Store.UserByIdentifier(ctx, identifier, strings.ToLower(identifier))
+		user, err = service.config.Store.UserByIdentifier(ctx, identifier, strings.ToLower(identifier))
 	}
 	if errors.Is(err, ErrUserNotFound) {
-		if err := s.config.Passwords.VerifyAbsentUser(ctx, input.Password); err != nil {
+		if err := service.config.Passwords.VerifyAbsentUser(ctx, input.Password); err != nil {
 			return StoredUser{}, "", err
 		}
-		s.config.Logger.WarnContext(ctx, loginRefused, reasonKey, "user not found")
+		service.config.Logger.WarnContext(ctx, loginRefused, reasonKey, "user not found")
 		return StoredUser{}, "", ErrInvalidCredentials
 	}
 	if err != nil {
 		return StoredUser{}, "", err
 	}
-	match, err := s.config.Passwords.Verify(ctx, input.Password, user.PasswordHash)
+	match, err := service.config.Passwords.Verify(ctx, input.Password, user.PasswordHash)
 	if err != nil {
 		return StoredUser{}, "", err
 	}
 	if !match.Matches {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, "wrong password")
+		service.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, "wrong password")
 		return StoredUser{}, "", ErrInvalidCredentials
 	}
 	if !user.EmailVerified {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
+		service.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
 		return StoredUser{}, "", ErrEmailNotVerified
 	}
 	if !match.NeedsRehash {
 		return user, "", nil
 	}
-	hash, err := s.config.Passwords.Hash(ctx, input.Password)
-	return user, hash, err
+	passwordHash, err := service.config.Passwords.Hash(ctx, input.Password)
+	return user, passwordHash, err
 }
 
-func (s *Service) confirm(ctx context.Context, tx Tx, identifier string, verified StoredUser, replacement string) (StoredUser, error) {
-	user, err := tx.LockUserByIdentifier(ctx, identifier, strings.ToLower(identifier))
+func (service *Service) confirm(ctx context.Context, transaction Tx, identifier string, verifiedUser StoredUser, replacementHash string) (StoredUser, error) {
+	user, err := transaction.LockUserByIdentifier(ctx, identifier, strings.ToLower(identifier))
 	if err != nil && !errors.Is(err, ErrUserNotFound) {
 		return StoredUser{}, err
 	}
-	if err != nil || user.ID != verified.ID || user.PasswordHash != verified.PasswordHash {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, verified.ID, reasonKey, "credentials changed")
+	if err != nil || user.ID != verifiedUser.ID || user.PasswordHash != verifiedUser.PasswordHash {
+		service.config.Logger.WarnContext(ctx, loginRefused, userKey, verifiedUser.ID, reasonKey, "credentials changed")
 		return StoredUser{}, ErrInvalidCredentials
 	}
 	if !user.EmailVerified {
-		s.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
+		service.config.Logger.WarnContext(ctx, loginRefused, userKey, user.ID, reasonKey, unverified)
 		return StoredUser{}, ErrEmailNotVerified
 	}
-	if replacement != "" {
-		if err := tx.ReplacePasswordHash(ctx, user.ID, replacement); err != nil {
+	if replacementHash != "" {
+		if err := transaction.ReplacePasswordHash(ctx, user.ID, replacementHash); err != nil {
 			return StoredUser{}, err
 		}
 	}
 	return user, nil
 }
 
-func (s *Service) grant(ctx context.Context, tx Tx, row NewRefreshToken, version int) (Grant, int64, error) {
-	token := opaquetoken.New()
-	row.TokenHash = s.tokens.Digest(token)
-	id, err := tx.InsertRefreshToken(ctx, row)
+func (service *Service) grant(ctx context.Context, transaction Tx, newToken NewRefreshToken, credentialVersion int) (Grant, int64, error) {
+	refreshToken := opaquetoken.New()
+	newToken.TokenHash = service.tokens.Digest(refreshToken)
+	tokenID, err := transaction.InsertRefreshToken(ctx, newToken)
 	if err != nil {
 		return Grant{}, 0, err
 	}
-	access, err := s.config.AccessTokens.Issue(row.UserID, version)
+	accessToken, err := service.config.AccessTokens.Issue(newToken.UserID, credentialVersion)
 	if err != nil {
 		return Grant{}, 0, err
 	}
-	return Grant{UserID: row.UserID, AccessToken: access, RefreshToken: token, RefreshExpiresAt: row.ExpiresAt, Persistent: row.Persistent}, id, nil
+	return Grant{UserID: newToken.UserID, AccessToken: accessToken, RefreshToken: refreshToken, RefreshExpiresAt: newToken.ExpiresAt, Persistent: newToken.Persistent}, tokenID, nil
 }
 
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, error) {
+func (service *Service) Refresh(ctx context.Context, refreshToken string) (Grant, error) {
 	if refreshToken == "" {
-		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
+		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
 		return Grant{}, ErrInvalidRefreshToken
 	}
-	digest := s.tokens.Digest(refreshToken)
-	var result Grant
-	var owner *int64
-	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
+	tokenHash := service.tokens.Digest(refreshToken)
+	var grant Grant
+	var replayOwnerID *int64
+	err := service.config.Store.InTransaction(ctx, func(transaction Tx) error {
 		var err error
-		result, owner, err = s.rotate(ctx, tx, digest)
+		grant, replayOwnerID, err = service.rotate(ctx, transaction, tokenHash)
 		return err
 	})
-	if owner != nil {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, *owner, reasonKey, "token replay")
+	if replayOwnerID != nil {
+		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, *replayOwnerID, reasonKey, "token replay")
 		if err != nil {
 			return Grant{}, errors.Join(ErrInvalidRefreshToken, err)
 		}
@@ -225,109 +225,109 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (Grant, erro
 	if err != nil {
 		return Grant{}, err
 	}
-	s.config.Logger.InfoContext(ctx, "rotated refresh token", userKey, result.UserID)
-	return result, nil
+	service.config.Logger.InfoContext(ctx, "rotated refresh token", userKey, grant.UserID)
+	return grant, nil
 }
 
-func (t StoredRefreshToken) wasRotated() bool {
-	return t.RevokedAt != nil && t.ReplacedBy != nil
+func (storedToken StoredRefreshToken) wasRotated() bool {
+	return storedToken.RevokedAt != nil && storedToken.ReplacedBy != nil
 }
 
-func (t StoredRefreshToken) inactiveReason(now time.Time) string {
-	if t.RevokedAt != nil {
+func (storedToken StoredRefreshToken) inactiveReason(now time.Time) string {
+	if storedToken.RevokedAt != nil {
 		return "token revoked"
 	}
-	if !now.Before(t.ExpiresAt) {
+	if !now.Before(storedToken.ExpiresAt) {
 		return "token expired"
 	}
 	return ""
 }
 
-func (s *Service) rotate(ctx context.Context, tx Tx, digest string) (Grant, *int64, error) {
-	id, version, deleted, err := tx.LockUserByRefreshTokenHash(ctx, digest)
+func (service *Service) rotate(ctx context.Context, transaction Tx, tokenHash string) (Grant, *int64, error) {
+	userID, credentialVersion, deleted, err := transaction.LockUserByRefreshTokenHash(ctx, tokenHash)
 	if errors.Is(err, ErrUserNotFound) {
-		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
+		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
 	if err != nil {
 		return Grant{}, nil, err
 	}
-	token, err := tx.LockRefreshToken(ctx, digest)
+	token, err := transaction.LockRefreshToken(ctx, tokenHash)
 	if errors.Is(err, ErrRefreshTokenNotFound) {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, "token not found")
+		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, userID, reasonKey, "token not found")
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
 	if err != nil {
 		return Grant{}, nil, err
 	}
-	now := s.config.Now()
+	now := service.config.Now()
 	if token.wasRotated() {
-		_, err := tx.RevokeUserRefreshTokens(ctx, id, now)
-		return Grant{}, &id, err
+		_, err := transaction.RevokeUserRefreshTokens(ctx, userID, now)
+		return Grant{}, &userID, err
 	}
 	if deleted {
-		s.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
+		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
 	if reason := token.inactiveReason(now); reason != "" {
-		s.config.Logger.WarnContext(ctx, refreshRefused, userKey, id, reasonKey, reason)
+		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, userID, reasonKey, reason)
 		return Grant{}, nil, ErrInvalidRefreshToken
 	}
-	row := NewRefreshToken{UserID: id, IssuedAt: now, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
-	result, next, err := s.grant(ctx, tx, row, version)
+	newToken := NewRefreshToken{UserID: userID, IssuedAt: now, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
+	grant, replacementID, err := service.grant(ctx, transaction, newToken, credentialVersion)
 	if err != nil {
 		return Grant{}, nil, err
 	}
-	if err := tx.MarkRefreshTokenRotated(ctx, token.ID, next, now); err != nil {
+	if err := transaction.MarkRefreshTokenRotated(ctx, token.ID, replacementID, now); err != nil {
 		return Grant{}, nil, err
 	}
-	return result, nil, nil
+	return grant, nil, nil
 }
 
-func (s *Service) Logout(ctx context.Context, refreshToken string) error {
+func (service *Service) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
-	digest := s.tokens.Digest(refreshToken)
+	tokenHash := service.tokens.Digest(refreshToken)
 	var changed bool
-	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
+	err := service.config.Store.InTransaction(ctx, func(transaction Tx) error {
 		var err error
-		changed, err = tx.RevokeRefreshToken(ctx, digest, s.config.Now())
+		changed, err = transaction.RevokeRefreshToken(ctx, tokenHash, service.config.Now())
 		return err
 	})
 	if err == nil && changed {
-		s.config.Logger.InfoContext(ctx, "logged out")
+		service.config.Logger.InfoContext(ctx, "logged out")
 	}
 	return err
 }
 
-func (s *Service) CheckAccessToken(ctx context.Context, token string) (int64, error) {
-	claims, err := s.config.AccessTokens.Parse(token)
+func (service *Service) CheckAccessToken(ctx context.Context, accessToken string) (int64, error) {
+	claims, err := service.config.AccessTokens.Parse(accessToken)
 	if err != nil {
 		return 0, err
 	}
-	version, err := s.config.Store.CredentialVersion(ctx, claims.UserID)
+	credentialVersion, err := service.config.Store.CredentialVersion(ctx, claims.UserID)
 	if errors.Is(err, ErrUserNotFound) {
 		return 0, fmt.Errorf("%w: user not found", accesstoken.ErrInvalid)
 	}
 	if err != nil {
 		return 0, err
 	}
-	if version != claims.CredentialVersion {
+	if credentialVersion != claims.CredentialVersion {
 		return 0, fmt.Errorf("%w: credential version mismatch", accesstoken.ErrInvalid)
 	}
 	return claims.UserID, nil
 }
 
-func (s *Service) RevokeAll(ctx context.Context, userID int64) error {
+func (service *Service) RevokeAll(ctx context.Context, userID int64) error {
 	var found bool
-	err := s.config.Store.InTransaction(ctx, func(tx Tx) error {
+	err := service.config.Store.InTransaction(ctx, func(transaction Tx) error {
 		var err error
-		found, err = tx.RevokeUserRefreshTokens(ctx, userID, s.config.Now())
+		found, err = transaction.RevokeUserRefreshTokens(ctx, userID, service.config.Now())
 		return err
 	})
 	if err == nil && found {
-		s.config.Logger.InfoContext(ctx, "revoked sessions", userKey, userID)
+		service.config.Logger.InfoContext(ctx, "revoked sessions", userKey, userID)
 	}
 	return err
 }

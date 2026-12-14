@@ -20,10 +20,10 @@ type Message struct {
 
 var _ slog.LogValuer = Message{}
 
-func (m Message) TokenBinding() string {
-	return m.Kind + "\n" + m.Recipient
+func (message Message) TokenBinding() string {
+	return message.Kind + "\n" + message.Recipient
 }
 
-func (m Message) LogValue() slog.Value {
-	return slog.GroupValue(slog.Int64(messageKey, m.ID), slog.String(kindKey, m.Kind), slog.Time(expiryKey, m.ExpiresAt))
+func (message Message) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int64(messageKey, message.ID), slog.String(kindKey, message.Kind), slog.Time(expiryKey, message.ExpiresAt))
 }

@@ -21,7 +21,7 @@ const (
 )
 
 type Store interface {
-	InTransaction(ctx context.Context, work func(tx registration.Tx) error) error
+	InTransaction(ctx context.Context, work func(transaction registration.Tx) error) error
 }
 
 type Config struct {
@@ -35,30 +35,30 @@ type Config struct {
 
 var _ slog.LogValuer = Config{}
 
-func (c Config) LogValue() slog.Value {
+func (config Config) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
 }
 
-func (c Config) validate() error {
-	if c.Store == nil {
+func (config Config) validate() error {
+	if config.Store == nil {
 		return errors.New("signup: missing registration store")
 	}
 	for _, field := range []struct {
 		name     string
 		duration time.Duration
 	}{
-		{"TokenLifetime", c.TokenLifetime},
-		{"LinkCooldown", c.LinkCooldown},
-		{"NoticeCooldown", c.NoticeCooldown},
+		{"TokenLifetime", config.TokenLifetime},
+		{"LinkCooldown", config.LinkCooldown},
+		{"NoticeCooldown", config.NoticeCooldown},
 	} {
 		if field.duration < minDuration {
 			return fmt.Errorf("signup: %s requires at least one second", field.name)
 		}
 	}
-	if c.TokenLifetime < c.LinkCooldown {
+	if config.TokenLifetime < config.LinkCooldown {
 		return errors.New("signup: TokenLifetime requires at least LinkCooldown")
 	}
-	if c.MinDuration < minWait {
+	if config.MinDuration < minWait {
 		return errors.New("signup: MinDuration requires at least one millisecond")
 	}
 	return nil

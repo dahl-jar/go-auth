@@ -24,15 +24,15 @@ func NewHasher(key []byte) (*Hasher, error) {
 	return &Hasher{key: bytes.Clone(key)}, nil
 }
 
-func (h *Hasher) Digest(token string) string {
-	if h == nil || len(h.key) == 0 {
+func (hasher *Hasher) Digest(token string) string {
+	if hasher == nil || len(hasher.key) == 0 {
 		panic("opaquetoken: uninitialized hasher")
 	}
-	mac := hmac.New(sha256.New, h.key)
-	mac.Write([]byte(token))
-	return hex.EncodeToString(mac.Sum(nil))
+	authenticator := hmac.New(sha256.New, hasher.key)
+	authenticator.Write([]byte(token))
+	return hex.EncodeToString(authenticator.Sum(nil))
 }
 
-func (h *Hasher) LogValue() slog.Value {
+func (hasher *Hasher) LogValue() slog.Value {
 	return slog.GroupValue()
 }

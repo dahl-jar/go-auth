@@ -27,15 +27,15 @@ func Race(t *testing.T, first, second Call, coordinate func(context.Context, <-c
 	t.Cleanup(func() { cancel(); workers.Wait() })
 	var done [Contenders]chan Answer
 	for i, run := range []Call{first, second} {
-		ch := make(chan Answer, 1)
-		done[i] = ch
-		workers.Go(func() { n, err := run(ctx); ch <- Answer{n, err} })
+		answers := make(chan Answer, 1)
+		done[i] = answers
+		workers.Go(func() { count, err := run(ctx); answers <- Answer{count, err} })
 	}
 	coordinate(ctx, done[1])
 	var results [Contenders]Answer
-	for i, ch := range done {
+	for i, answers := range done {
 		select {
-		case results[i] = <-ch:
+		case results[i] = <-answers:
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
@@ -45,22 +45,22 @@ func Race(t *testing.T, first, second Call, coordinate func(context.Context, <-c
 	return results
 }
 
-func (f *Fixture) observe(t *testing.T) {
+func (fixture *Fixture) observe(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), RaceTimeout)
 	defer cancel()
-	config := f.Pool.Config()
-	conn, err := pgx.ConnectConfig(ctx, config.ConnConfig)
+	config := fixture.Pool.Config()
+	connection, err := pgx.ConnectConfig(ctx, config.ConnConfig)
 	Must(t, err)
-	f.observer = conn
+	fixture.observer = connection
 	t.Cleanup(func() {
-		if err := conn.Close(context.WithoutCancel(ctx)); err != nil {
+		if err := connection.Close(context.WithoutCancel(ctx)); err != nil {
 			t.Error(err)
 		}
 	})
 }
 
-func (f *Fixture) waitForLock(t *testing.T, ctx context.Context, secondDone <-chan Answer) {
+func (fixture *Fixture) waitForLock(t *testing.T, ctx context.Context, secondDone <-chan Answer) {
 	t.Helper()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
@@ -72,7 +72,7 @@ func (f *Fixture) waitForLock(t *testing.T, ctx context.Context, secondDone <-ch
 			t.Fatal(ctx.Err())
 		case <-ticker.C:
 			var waiting bool
-			result := f.observer.QueryRow(ctx, ReadWait)
+			result := fixture.observer.QueryRow(ctx, ReadWait)
 			err := result.Scan(&waiting)
 			Must(t, err)
 			if waiting {
@@ -86,24 +86,24 @@ type Barrier struct{ arrived, Release chan struct{} }
 
 func Gate() Barrier { return Barrier{make(chan struct{}, 1), make(chan struct{}, 1)} }
 
-func (b Barrier) Pause(ctx context.Context) error {
+func (barrier Barrier) Pause(ctx context.Context) error {
 	select {
-	case b.arrived <- struct{}{}:
+	case barrier.arrived <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	select {
-	case <-b.Release:
+	case <-barrier.Release:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (b Barrier) Wait(t *testing.T, ctx context.Context) {
+func (barrier Barrier) Wait(t *testing.T, ctx context.Context) {
 	t.Helper()
 	select {
-	case <-b.arrived:
+	case <-barrier.arrived:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -112,20 +112,22 @@ func (b Barrier) Wait(t *testing.T, ctx context.Context) {
 type Operation func(context.Context, *signup.Service, *verification.Service) error
 
 func Register(address string) Operation {
-	return func(ctx context.Context, s *signup.Service, _ *verification.Service) error {
-		return s.Register(ctx, address)
+	return func(ctx context.Context, service *signup.Service, _ *verification.Service) error {
+		return service.Register(ctx, address)
 	}
 }
 
-func Verify(in verification.VerifyInput) Operation {
-	return func(ctx context.Context, _ *signup.Service, s *verification.Service) error { return s.Verify(ctx, in) }
+func Verify(input verification.VerifyInput) Operation {
+	return func(ctx context.Context, _ *signup.Service, service *verification.Service) error {
+		return service.Verify(ctx, input)
+	}
 }
 
-func (f *Fixture) caller(t *testing.T, op Operation, store *Store) Call {
+func (fixture *Fixture) caller(t *testing.T, operation Operation, store *Store) Call {
 	t.Helper()
-	sign := f.NewSignup(t, store)
-	check := f.NewVerification(t, store)
-	return func(ctx context.Context) (int64, error) { return 0, op(ctx, sign, check) }
+	signupService := fixture.NewSignup(t, store)
+	verificationService := fixture.NewVerification(t, store)
+	return func(ctx context.Context) (int64, error) { return 0, operation(ctx, signupService, verificationService) }
 }
 
 const (
@@ -134,15 +136,15 @@ const (
 	Blocked      = "blocked"
 )
 
-func (f *Fixture) Pair(t *testing.T, a, b Operation, order string) [Contenders]Answer {
+func (fixture *Fixture) Pair(t *testing.T, firstOperation, secondOperation Operation, order string) [Contenders]Answer {
 	t.Helper()
 	left, right, held := Gate(), Gate(), Gate()
 	first := &Store{Before: left.Pause}
 	if order != Together {
-		f.observe(t)
+		fixture.observe(t)
 		first.After = held.Pause
 	}
-	return Race(t, f.caller(t, a, first), f.caller(t, b, &Store{Before: right.Pause}), func(ctx context.Context, done <-chan Answer) {
+	return Race(t, fixture.caller(t, firstOperation, first), fixture.caller(t, secondOperation, &Store{Before: right.Pause}), func(ctx context.Context, done <-chan Answer) {
 		left.Wait(t, ctx)
 		right.Wait(t, ctx)
 		close(left.Release)
@@ -153,7 +155,7 @@ func (f *Fixture) Pair(t *testing.T, a, b Operation, order string) [Contenders]A
 		held.Wait(t, ctx)
 		if order == OrderedLocks {
 			var granted bool
-			result := f.observer.QueryRow(ctx, ReadEmailLock)
+			result := fixture.observer.QueryRow(ctx, ReadEmailLock)
 			err := result.Scan(&granted)
 			Must(t, err)
 			if !granted {
@@ -162,7 +164,7 @@ func (f *Fixture) Pair(t *testing.T, a, b Operation, order string) [Contenders]A
 		}
 		close(right.Release)
 		if order == Blocked {
-			f.waitForLock(t, ctx, done)
+			fixture.waitForLock(t, ctx, done)
 		}
 		close(held.Release)
 	})

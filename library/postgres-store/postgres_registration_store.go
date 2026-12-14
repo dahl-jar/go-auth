@@ -79,26 +79,26 @@ func NewRegistrationStore(pool *pgxpool.Pool) *RegistrationStore {
 	return &RegistrationStore{pool: pool}
 }
 
-func (s *RegistrationStore) UsernameTaken(ctx context.Context, username string) (bool, error) {
-	if s == nil || s.pool == nil {
+func (store *RegistrationStore) UsernameTaken(ctx context.Context, username string) (bool, error) {
+	if store == nil || store.pool == nil {
 		return false, errUninitializedStore
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	var taken bool
-	err := s.pool.QueryRow(ctx, readUsernameTaken, username).Scan(&taken)
+	err := store.pool.QueryRow(ctx, readUsernameTaken, username).Scan(&taken)
 	return taken, err
 }
 
-func (s *RegistrationStore) MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error) {
-	if s == nil || s.pool == nil {
+func (store *RegistrationStore) MarkAttempt(ctx context.Context, digest string, limit int) (*registration.StoredVerification, error) {
+	if store == nil || store.pool == nil {
 		return nil, errUninitializedStore
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return scanVerification(s.pool.QueryRow(ctx, markVerificationAttempt, digest, limit))
+	return scanVerification(store.pool.QueryRow(ctx, markVerificationAttempt, digest, limit))
 }
 
 func scanVerification(row pgx.Row) (*registration.StoredVerification, error) {
@@ -110,62 +110,62 @@ func scanVerification(row pgx.Row) (*registration.StoredVerification, error) {
 	return &token, nil
 }
 
-func (s *RegistrationStore) InTransaction(ctx context.Context, work func(tx registration.Tx) error) error {
-	return s.transact(ctx, func(tx pgx.Tx) error {
-		return work(&registrationTx{tx: tx})
+func (store *RegistrationStore) InTransaction(ctx context.Context, work func(transaction registration.Tx) error) error {
+	return store.transact(ctx, func(transaction pgx.Tx) error {
+		return work(&registrationTx{tx: transaction})
 	})
 }
 
-func (s *RegistrationStore) transact(ctx context.Context, work func(pgx.Tx) error) error {
-	if s == nil || s.pool == nil {
+func (store *RegistrationStore) transact(ctx context.Context, work func(pgx.Tx) error) error {
+	if store == nil || store.pool == nil {
 		return errUninitializedStore
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	transaction, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer rollbackRegistration(ctx, tx)
+	defer rollbackRegistration(ctx, transaction)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := work(tx); err != nil {
+	if err := work(transaction); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	return transaction.Commit(ctx)
 }
 
-func rollbackRegistration(ctx context.Context, tx pgx.Tx) {
+func rollbackRegistration(ctx context.Context, transaction pgx.Tx) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 	defer cancel()
-	_ = tx.Rollback(cleanup)
+	_ = transaction.Rollback(cleanup)
 }
 
-func (s *RegistrationStore) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
-	if s == nil || s.pool == nil {
+func (store *RegistrationStore) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
+	if store == nil || store.pool == nil {
 		return 0, errUninitializedStore
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	tag, err := s.pool.Exec(ctx, deleteExpiredVerifications, expiredBefore, limit)
+	commandTag, err := store.pool.Exec(ctx, deleteExpiredVerifications, expiredBefore, limit)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	return commandTag.RowsAffected(), nil
 }
 
 func userConflict(err error) error {
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || pgErr.Code != uniqueViolation {
+	postgresError, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || postgresError.Code != uniqueViolation {
 		return err
 	}
-	switch pgErr.ConstraintName {
+	switch postgresError.ConstraintName {
 	case usernameIndex:
 		return registration.ErrUsernameTaken
 	case emailIndex:
@@ -175,29 +175,29 @@ func userConflict(err error) error {
 	}
 }
 
-func requireRow(tag pgconn.CommandTag, err error) error {
+func requireRow(commandTag pgconn.CommandTag, err error) error {
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if commandTag.RowsAffected() != 1 {
 		return errLockedRowMissing
 	}
 	return nil
 }
 
-func utcTime(at *time.Time) *time.Time {
-	if at == nil {
+func utcTime(timestamp *time.Time) *time.Time {
+	if timestamp == nil {
 		return nil
 	}
-	return new(at.UTC())
+	return new(timestamp.UTC())
 }
 
-func (t *registrationTx) LockEmail(ctx context.Context, email string) (*registration.StoredUser, error) {
-	if _, err := t.tx.Exec(ctx, lockRegistrationEmail, email); err != nil {
+func (transaction *registrationTx) LockEmail(ctx context.Context, email string) (*registration.StoredUser, error) {
+	if _, err := transaction.tx.Exec(ctx, lockRegistrationEmail, email); err != nil {
 		return nil, err
 	}
 	var user registration.StoredUser
-	err := t.tx.QueryRow(ctx, lockRegistrationUser, email).Scan(
+	err := transaction.tx.QueryRow(ctx, lockRegistrationUser, email).Scan(
 		&user.ID, &user.Deleted, &user.NoticeAt,
 	)
 	if err != nil {
@@ -207,42 +207,42 @@ func (t *registrationTx) LockEmail(ctx context.Context, email string) (*registra
 	return &user, nil
 }
 
-func (t *registrationTx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
-	var at *time.Time
-	if err := t.tx.QueryRow(ctx, readLastVerification, email).Scan(&at); err != nil {
+func (transaction *registrationTx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
+	var lastVerificationAt *time.Time
+	if err := transaction.tx.QueryRow(ctx, readLastVerification, email).Scan(&lastVerificationAt); err != nil {
 		return nil, err
 	}
-	return utcTime(at), nil
+	return utcTime(lastVerificationAt), nil
 }
 
-func (t *registrationTx) InsertVerification(ctx context.Context, email, digest string, issuedAt, expiresAt time.Time) error {
-	_, err := t.tx.Exec(ctx, insertVerificationToken, email, digest, issuedAt, expiresAt)
+func (transaction *registrationTx) InsertVerification(ctx context.Context, email, digest string, issuedAt, expiresAt time.Time) error {
+	_, err := transaction.tx.Exec(ctx, insertVerificationToken, email, digest, issuedAt, expiresAt)
 	return err
 }
 
-func (t *registrationTx) MarkNotice(ctx context.Context, userID int64, at time.Time) error {
-	return requireRow(t.tx.Exec(ctx, markSignupNotice, userID, at))
+func (transaction *registrationTx) MarkNotice(ctx context.Context, userID int64, noticeAt time.Time) error {
+	return requireRow(transaction.tx.Exec(ctx, markSignupNotice, userID, noticeAt))
 }
 
-func (t *registrationTx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, at time.Time) error {
-	_, err := t.tx.Exec(ctx, insertOutboxMessage, message.Kind, message.Recipient, sealedToken, message.ExpiresAt, at)
+func (transaction *registrationTx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, queuedAt time.Time) error {
+	_, err := transaction.tx.Exec(ctx, insertOutboxMessage, message.Kind, message.Recipient, sealedToken, message.ExpiresAt, queuedAt)
 	return err
 }
 
-func (t *registrationTx) LockVerification(ctx context.Context, digest string) (*registration.StoredVerification, error) {
-	return scanVerification(t.tx.QueryRow(ctx, lockVerificationToken, digest))
+func (transaction *registrationTx) LockVerification(ctx context.Context, digest string) (*registration.StoredVerification, error) {
+	return scanVerification(transaction.tx.QueryRow(ctx, lockVerificationToken, digest))
 }
 
-func (t *registrationTx) CreateUser(ctx context.Context, username, email, hash string, at time.Time) (int64, error) {
-	var id int64
-	if err := t.tx.QueryRow(ctx, insertRegistrationUser, username, email, hash, at).Scan(&id); err != nil {
+func (transaction *registrationTx) CreateUser(ctx context.Context, username, email, passwordHash string, createdAt time.Time) (int64, error) {
+	var userID int64
+	if err := transaction.tx.QueryRow(ctx, insertRegistrationUser, username, email, passwordHash, createdAt).Scan(&userID); err != nil {
 		return 0, userConflict(err)
 	}
-	if _, err := t.tx.Exec(ctx, deleteVerificationTokens, email); err != nil {
+	if _, err := transaction.tx.Exec(ctx, deleteVerificationTokens, email); err != nil {
 		return 0, err
 	}
-	if _, err := t.tx.Exec(ctx, deleteVerificationMail, outbox.KindEmailVerification, email); err != nil {
+	if _, err := transaction.tx.Exec(ctx, deleteVerificationMail, outbox.KindEmailVerification, email); err != nil {
 		return 0, err
 	}
-	return id, nil
+	return userID, nil
 }

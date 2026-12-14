@@ -72,18 +72,18 @@ func NewIssuer(config Config) (*Issuer, error) {
 	return &Issuer{config: config, parser: parser}, nil
 }
 
-func (i *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
-	now := i.config.Now()
+func (issuer *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
+	now := issuer.config.Now()
 	claims := accessClaims{
-		Issuer:            i.config.Issuer,
-		Audience:          jwt.ClaimStrings{i.config.Audience},
+		Issuer:            issuer.config.Issuer,
+		Audience:          jwt.ClaimStrings{issuer.config.Audience},
 		Subject:           strconv.FormatInt(userID, 10),
 		ID:                uuid.NewV4().String(),
 		IssuedAt:          jwt.NewNumericDate(now),
-		ExpiresAt:         jwt.NewNumericDate(now.Add(i.config.Lifetime)),
+		ExpiresAt:         jwt.NewNumericDate(now.Add(issuer.config.Lifetime)),
 		CredentialVersion: &credentialVersion,
 	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(i.config.Secret)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(issuer.config.Secret)
 	if err != nil {
 		return "", err
 	}
@@ -93,16 +93,16 @@ func (i *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
 	return token, nil
 }
 
-func (i *Issuer) Parse(token string) (Claims, error) {
+func (issuer *Issuer) Parse(token string) (Claims, error) {
 	if len(token) > maxTokenBytes {
 		return invalid(malformed)
 	}
 	var claims accessClaims
-	parsed, err := i.parser.ParseWithClaims(token, &claims, i.signingKey)
+	parsedToken, err := issuer.parser.ParseWithClaims(token, &claims, issuer.signingKey)
 	if err != nil {
-		return invalid(reason(err, parsed, &claims))
+		return invalid(reason(err, parsedToken, &claims))
 	}
-	if parsed == nil || !parsed.Valid {
+	if parsedToken == nil || !parsedToken.Valid {
 		return invalid(malformed)
 	}
 	if claims.CredentialVersion == nil {
@@ -115,8 +115,8 @@ func (i *Issuer) Parse(token string) (Claims, error) {
 	return Claims{UserID: userID, CredentialVersion: *claims.CredentialVersion}, nil
 }
 
-func (i *Issuer) signingKey(_ *jwt.Token) (any, error) {
-	return i.config.Secret, nil
+func (issuer *Issuer) signingKey(_ *jwt.Token) (any, error) {
+	return issuer.config.Secret, nil
 }
 
 func invalid(reason string) (Claims, error) {

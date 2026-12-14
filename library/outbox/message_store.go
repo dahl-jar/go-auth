@@ -15,8 +15,8 @@ type Claim struct {
 
 var _ slog.LogValuer = Claim{}
 
-func (c Claim) LogValue() slog.Value {
-	return slog.GroupValue(slog.Int64(messageKey, c.Message.ID), slog.String(kindKey, c.Message.Kind), slog.Time(expiryKey, c.Message.ExpiresAt), slog.Int64(attemptKey, c.Attempt))
+func (claim Claim) LogValue() slog.Value {
+	return slog.GroupValue(slog.Int64(messageKey, claim.Message.ID), slog.String(kindKey, claim.Message.Kind), slog.Time(expiryKey, claim.Message.ExpiresAt), slog.Int64(attemptKey, claim.Attempt))
 }
 
 type (
@@ -27,7 +27,7 @@ type (
 	}
 	Store interface {
 		ClaimDue(ctx context.Context, hold Hold) (Claim, bool, error)
-		Delete(ctx context.Context, id int64) error
-		Reschedule(ctx context.Context, id, attempt int64, wait time.Duration) error
+		Delete(ctx context.Context, messageID int64) error
+		Reschedule(ctx context.Context, messageID, attempt int64, retryDelay time.Duration) error
 	}
 )

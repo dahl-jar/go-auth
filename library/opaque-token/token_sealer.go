@@ -39,21 +39,21 @@ func NewSealer(keys [][]byte) (*Sealer, error) {
 	return &Sealer{ciphers: ciphers}, nil
 }
 
-func (s *Sealer) checkInitialized() {
-	if s == nil || len(s.ciphers) == 0 {
+func (sealer *Sealer) checkInitialized() {
+	if sealer == nil || len(sealer.ciphers) == 0 {
 		panic("opaquetoken: uninitialized sealer")
 	}
 }
 
-func (s *Sealer) Seal(token, binding string) []byte {
-	s.checkInitialized()
-	return s.ciphers[0].Seal(nil, nil, []byte(token), []byte(binding))
+func (sealer *Sealer) Seal(token, binding string) []byte {
+	sealer.checkInitialized()
+	return sealer.ciphers[0].Seal(nil, nil, []byte(token), []byte(binding))
 }
 
-func (s *Sealer) Open(sealed []byte, binding string) (string, error) {
-	s.checkInitialized()
-	for _, c := range s.ciphers {
-		token, err := c.Open(nil, nil, sealed, []byte(binding))
+func (sealer *Sealer) Open(sealed []byte, binding string) (string, error) {
+	sealer.checkInitialized()
+	for _, tokenCipher := range sealer.ciphers {
+		token, err := tokenCipher.Open(nil, nil, sealed, []byte(binding))
 		if err == nil {
 			return string(token), nil
 		}
@@ -61,6 +61,6 @@ func (s *Sealer) Open(sealed []byte, binding string) (string, error) {
 	return "", ErrSealInvalid
 }
 
-func (s *Sealer) LogValue() slog.Value {
+func (sealer *Sealer) LogValue() slog.Value {
 	return slog.GroupValue()
 }

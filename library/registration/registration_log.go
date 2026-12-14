@@ -7,19 +7,19 @@ import (
 
 const userKey = "user_id"
 
-func LogAccepted(ctx context.Context, logger *slog.Logger, message string, r Result) {
-	args := []any{"outcome", r.Outcome}
-	if r.UserID != 0 {
-		args = append(args, userKey, r.UserID)
+func LogAccepted(ctx context.Context, logger *slog.Logger, message string, result Result) {
+	attributes := []any{"outcome", result.Outcome}
+	if result.UserID != 0 {
+		attributes = append(attributes, userKey, result.UserID)
 	}
-	logger.InfoContext(ctx, message, args...)
+	logger.InfoContext(ctx, message, attributes...)
 }
 
 func LogRefused(ctx context.Context, logger *slog.Logger, message, reason string, userID int64, err error) error {
-	args := []any{"reason", reason}
+	attributes := []any{"reason", reason}
 	if userID != 0 {
-		args = append(args, userKey, userID)
+		attributes = append(attributes, userKey, userID)
 	}
-	logger.WarnContext(ctx, message, args...)
+	logger.WarnContext(ctx, message, attributes...)
 	return err
 }

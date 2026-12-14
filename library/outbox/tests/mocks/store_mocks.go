@@ -18,70 +18,70 @@ const (
 
 type (
 	Event struct {
-		Phase        string
-		At, Deadline time.Time
-		HasDeadline  bool
-		CtxErr, Err  error
-		Hold         outbox.Hold
-		Claim        outbox.Claim
-		Found        bool
-		ID, Attempt  int64
-		Wait         time.Duration
+		Phase             string
+		At, Deadline      time.Time
+		HasDeadline       bool
+		ContextError, Err error
+		Hold              outbox.Hold
+		Claim             outbox.Claim
+		Found             bool
+		ID, Attempt       int64
+		Wait              time.Duration
 	}
 	Store struct {
 		Base       outbox.Store
 		FaultPhase string
-		FaultErr   error
+		FaultError error
 		Observe    func(Event)
 	}
 )
 
 var _ outbox.Store = (*Store)(nil)
 
-func (s *Store) emit(ctx context.Context, e Event) {
-	e.At = time.Now()
-	e.Deadline, e.HasDeadline = ctx.Deadline()
-	e.CtxErr = ctx.Err()
-	if s.Observe != nil {
-		s.Observe(e)
+func (store *Store) emit(ctx context.Context, event Event) {
+	event.At = time.Now()
+	event.Deadline, event.HasDeadline = ctx.Deadline()
+	event.ContextError = ctx.Err()
+	if store.Observe != nil {
+		store.Observe(event)
 	}
 }
 
-func (s *Store) enter(ctx context.Context, e Event) error {
-	s.emit(ctx, e)
-	if e.Phase == s.FaultPhase {
-		s.FaultPhase = ""
-		return s.FaultErr
+func (store *Store) enter(ctx context.Context, event Event) error {
+	store.emit(ctx, event)
+	if event.Phase == store.FaultPhase {
+		store.FaultPhase = ""
+		return store.FaultError
 	}
 	return nil
 }
 
-func (s *Store) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Claim, bool, error) {
-	e := Event{Phase: ClaimEnter, Hold: hold}
-	if e.Err = s.enter(ctx, e); e.Err == nil {
-		e.Claim, e.Found, e.Err = s.Base.ClaimDue(ctx, hold)
+func (store *Store) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Claim, bool, error) {
+	event := Event{Phase: ClaimEnter, Hold: hold}
+	if event.Err = store.enter(ctx, event); event.Err == nil {
+		event.Claim, event.Found, event.Err = store.Base.ClaimDue(ctx, hold)
 	}
-	e.Phase = ClaimExit
-	s.emit(ctx, e)
-	return e.Claim, e.Found, e.Err
+	event.Phase = ClaimExit
+	store.emit(ctx, event)
+	return event.Claim, event.Found, event.Err
 }
 
-func (s *Store) Delete(ctx context.Context, id int64) error {
-	e := Event{Phase: DeleteEnter, ID: id}
-	if e.Err = s.enter(ctx, e); e.Err == nil {
-		e.Err = s.Base.Delete(ctx, id)
+func (store *Store) Delete(ctx context.Context, messageID int64) error {
+	event := Event{Phase: DeleteEnter, ID: messageID}
+	if event.Err = store.enter(ctx, event); event.Err == nil {
+		event.Err = store.Base.Delete(ctx, messageID)
 	}
-	e.Phase = DeleteExit
-	s.emit(ctx, e)
-	return e.Err
+	event.Phase = DeleteExit
+	store.emit(ctx, event)
+	return event.Err
 }
 
-func (s *Store) Reschedule(ctx context.Context, id, attempt int64, wait time.Duration) error {
-	e := Event{Phase: RetryEnter, ID: id, Attempt: attempt, Wait: wait}
-	if e.Err = s.enter(ctx, e); e.Err == nil {
-		e.Err = s.Base.Reschedule(ctx, id, attempt, wait)
+func (store *Store) Reschedule(ctx context.Context, messageID, attempt int64, retryDelay time.Duration) error {
+	event := Event{Phase: RetryEnter, ID: messageID, Attempt: attempt, Wait: retryDelay}
+	if event.Err = store.enter(ctx, event); event.Err == nil {
+		event.Err = store.Base.Reschedule(ctx, messageID, attempt, retryDelay)
 	}
-	e.Phase = RetryExit
-	s.emit(ctx, e)
-	return e.Err
+	event.Phase = RetryExit
+	store.emit(ctx, event)
+	return event.Err
 }

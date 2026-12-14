@@ -54,16 +54,16 @@ func NewPolicy(config PolicyConfig) (*Policy, error) {
 	return &Policy{config: config}, nil
 }
 
-func (p *Policy) Validate(ctx context.Context, password string) error {
-	if p == nil || p.config.MinLength == 0 {
+func (policy *Policy) Validate(ctx context.Context, password string) error {
+	if policy == nil || policy.config.MinLength == 0 {
 		return errors.New("password: uninitialized policy")
 	}
-	limit := p.config.MaxLength
+	limit := policy.config.MaxLength
 	if limit <= math.MaxInt/utf8.UTFMax && len(password) > limit*utf8.UTFMax {
 		return ErrOverMaxLength
 	}
 	length := utf8.RuneCountInString(password)
-	if length < p.config.MinLength {
+	if length < policy.config.MinLength {
 		return ErrTooShort
 	}
 	if length > limit {
@@ -72,23 +72,23 @@ func (p *Policy) Validate(ctx context.Context, password string) error {
 	if isCommon(password) {
 		return ErrCommon
 	}
-	if p.config.Check != nil {
-		return p.config.Check(ctx, password)
+	if policy.config.Check != nil {
+		return policy.config.Check(ctx, password)
 	}
 	return nil
 }
 
 func isCommon(password string) bool {
-	lo, hi := 0, len(passwordList)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		start := lo + 1 + strings.LastIndexByte(passwordList[lo:mid], '\n')
-		end := mid + strings.IndexByte(passwordList[mid:hi], '\n')
+	lowerBound, upperBound := 0, len(passwordList)
+	for lowerBound < upperBound {
+		midpoint := lowerBound + (upperBound-lowerBound)/2
+		start := lowerBound + 1 + strings.LastIndexByte(passwordList[lowerBound:midpoint], '\n')
+		end := midpoint + strings.IndexByte(passwordList[midpoint:upperBound], '\n')
 		switch strings.Compare(password, passwordList[start:end]) {
 		case -1:
-			hi = start
+			upperBound = start
 		case 1:
-			lo = end + 1
+			lowerBound = end + 1
 		default:
 			return true
 		}
