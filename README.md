@@ -9,6 +9,8 @@ The application uses these packages:
 ```mermaid
 flowchart LR
   App[Application] --> Session[session]
+  App --> HTTP[session-http]
+  HTTP --> Session
   App --> Signup[registration/signup]
   App --> Verification[registration/verification]
   App --> Outbox[outbox]
@@ -158,6 +160,43 @@ sequenceDiagram
   Session->>Store: user ID
   Store-->>Session: credential version
   Session-->>App: user ID, or ErrInvalid on a version mismatch
+```
+
+## HTTP sessions
+
+Go 1.27 · net/http · JSON
+
+The `session-http` package provides four POST handlers and middleware for protected routes, while the application chooses the router and paths. Each handler and the middleware check unsafe requests for cross-site access first.
+
+### Login over HTTP
+
+`Login` accepts an identifier, a password and an optional `remember` flag. On success, it returns the user ID in JSON and sends both tokens only in Secure, HttpOnly cookies. An unknown user, a wrong password and an unverified email receive the same 401 response.
+
+### Refresh over HTTP
+
+`Refresh` reads the refresh cookie, replaces both cookies and returns the user ID, while the refresh deadline of the first login stays. It refuses any request that has more than one refresh cookie. When session revocation fails on a reused refresh token, `Refresh` still answers 401 and reports the failure in the `request failed` log line and to `Config.OnError`.
+
+### Logout over HTTP
+
+`Logout` needs only the refresh cookie and revokes the session of each refresh cookie value it receives. It clears both cookies and returns 204 even when the refresh cookie is missing or unknown.
+
+### Log out everywhere
+
+`LogoutAll` checks the access cookie, revokes all sessions for the user, invalidates their access tokens and clears both cookies.
+
+### Protect a route
+
+`RequireUser` checks the access token and the user's current credential version. The next handler reads the verified user ID from the request context.
+
+A dashed arrow marks a refusal:
+
+```mermaid
+flowchart LR
+  Request([Protected request]) --> Origin[Check origin for unsafe methods]
+  Origin -.-> Forbidden[403 Cross-origin request refused]
+  Origin --> Access[Check access cookie and credential version]
+  Access -.-> Denied[401 Authentication required]
+  Access --> Next([Call handler with user ID])
 ```
 
 ## Postgres store

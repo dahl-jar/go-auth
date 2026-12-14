@@ -4,7 +4,7 @@ Go applications use go-auth for registration, email verification, password hashi
 
 ## Install
 
-Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/outbox` or `/postgres-store`.
+Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/session-http`, `/outbox` or `/postgres-store`.
 
 ## Passwords
 
@@ -58,6 +58,102 @@ A session lasts 24 hours, or 30 days when the user asks to be remembered. To cha
 
 `Logout` revokes one session, and its access tokens stay valid until they expire. `RevokeAll` revokes every session of the user and invalidates their access tokens.
 
+## HTTP sessions
+
+Import `github.com/dahl-jar/go-auth/library/session-http`. Pass the session service and the shared path prefix of the refresh and logout routes to `sessionhttp.NewHandlers`. The application chooses the paths on its router, and mounts `LogoutAll` directly because it already runs `RequireUser`:
+
+```go
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/dahl-jar/go-auth/library/session"
+	"github.com/dahl-jar/go-auth/library/session-http"
+)
+
+func mountSessions(mux *http.ServeMux, sessions *session.Service) error {
+	handlers, err := sessionhttp.NewHandlers(sessionhttp.Config{
+		Sessions:    sessions,
+		RefreshPath: "/session/",
+	})
+	if err != nil {
+		return err
+	}
+
+	mux.Handle("/login", handlers.Login())
+	mux.Handle("/session/refresh", handlers.Refresh())
+	mux.Handle("/session/logout", handlers.Logout())
+	mux.Handle("/logout-all", handlers.LogoutAll())
+	mux.Handle("/me", handlers.RequireUser(http.HandlerFunc(currentUser)))
+	return nil
+}
+
+func currentUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := sessionhttp.UserID(r.Context())
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Session")
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("X-User-ID", strconv.FormatInt(id, 10))
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+Build `Handlers` with `NewHandlers` before mounting routes. Calling a method on a nil or uninitialized `Handlers` panics with `sessionhttp: uninitialized handlers`. On initialized handlers, `RequireUser(nil)` panics with `sessionhttp: nil next handler`.
+
+Send a POST request with `Content-Type: application/json` to each action. `Refresh`, `Logout` and `LogoutAll` accept media type parameters and ignore the body. For login, send a JSON object with string fields `identifier` and `password` and an optional boolean `remember`. The handler rejects oversized bodies before parsing.
+
+`Logout` uses the refresh cookie to identify the session. It clears both cookies and returns 204 even if the refresh cookie is missing or unknown. `RequireUser` checks the access cookie and calls the next handler only when the token is valid and its credential version is current.
+
+Rate-limit `Login` by caller and by identifier, and `Refresh` by caller. `Login` hashes one password for each well-formed request.
+
+### Settings
+
+| `sessionhttp.Config` field | Required or default | Use |
+|---|---|---|
+| `Sessions` | Required | Pass a non-nil `*session.Service`. |
+| `RefreshPath` | Required | Use a valid cookie path starting with `/`. |
+| `AccessCookieName` | `__Host-access` | The access cookie uses `Path=/`. |
+| `RefreshCookieName` | `__Secure-refresh` | The refresh cookie uses `RefreshPath`. If the name starts with `__Host-` in any ASCII case, set `RefreshPath` to `/`. |
+| `SameSite` | `http.SameSiteStrictMode` | Also accepts `http.SameSiteLaxMode`. |
+| `MaxBodyBytes` | 4096 | Set a positive byte limit for login. Zero selects the default. |
+| `TrustedOrigins` | No additional origins | List trusted frontend origins for `http.CrossOriginProtection`. |
+| `Logger` | `slog.Default()` | Pass a `*slog.Logger` to use the application logger. |
+| `OnError` | `nil` | Set `func(ctx context.Context, err error)` to receive unexpected errors. |
+
+Use distinct, valid cookie names. `NewHandlers` returns an error for invalid settings, including negative body limits and origins that `http.CrossOriginProtection.AddTrustedOrigin` rejects.
+
+Both cookies use `Secure`, `HttpOnly` and the configured `SameSite` value and omit `Domain`. With `remember: false`, both omit `Expires` and `Max-Age`, while with `remember: true`, both expire at the refresh deadline, which refresh keeps. Clearing a cookie sets an empty value and `Max-Age=0` with the same name, path and attributes.
+
+When a request has no refresh cookie or more than one, `Refresh` answers 401 and clears both cookies. `Logout` revokes each different refresh cookie value it receives, up to 8. When an application shares its registrable domain with less-trusted subdomains, set `RefreshCookieName` with the `__Host-` prefix and `RefreshPath` to `/`. A sibling subdomain can set a `__Secure-` cookie for the whole domain, which this setting prevents.
+
+### Responses
+
+Each action and `RequireUser` run the cross-site check first on unsafe methods. All responses in the table except 204 send `Cache-Control: no-store`. Errors use `Content-Type: application/problem+json` and the RFC 9457 fields `type` (`about:blank`), `title` (the HTTP status text), `status` (the number) and `detail`.
+
+Every 401 response includes `WWW-Authenticate: Session`, which is the authentication scheme defined by `session-http`.
+
+| Case | Status | Result or problem `detail` |
+|---|---|---|
+| Login or refresh succeeds | 200 | `Content-Type: application/json`, body `{"userId":<id>}`, both cookies set |
+| Logout or logout everywhere succeeds | 204 | Empty body, both cookies cleared |
+| Unknown user, wrong password or unverified email | 401 | `Invalid credentials`, `WWW-Authenticate: Session` (identical status, headers and body) |
+| Missing or invalid refresh cookie on refresh, including expired or reused tokens | 401 | `Invalid credentials`, `WWW-Authenticate: Session`, both cookies cleared |
+| Missing, invalid, expired or outdated access token in `RequireUser` or `LogoutAll` | 401 | `Authentication required`, `WWW-Authenticate: Session` |
+| Cross-site check fails | 403 | `Cross-origin request refused` |
+| Malformed login JSON, unknown field, second JSON value, blank identifier or password | 400 | `Malformed request body` |
+| More than 8 different refresh cookies on `Logout` | 400 | `Too many refresh cookies` |
+| Login body exceeds `MaxBodyBytes` | 413 | `Request body too large` |
+| Login content type differs from `application/json` | 415 | `Unsupported media type` |
+| Missing or non-JSON content type on `Refresh`, `Logout` or `LogoutAll` | 415 | `Unsupported media type` |
+| Method other than POST on an action | 405 | `Method not allowed`, `Allow: POST` |
+| Unexpected error from the store, hasher or token issuer, other than failed session revocation on a reused refresh token | 500 | `An unexpected error occurred` |
+
+When session revocation fails on a reused refresh token, `Refresh` answers 401 with cleared cookies. It still logs `request failed` at Error level with the route and without error text, and calls `Config.OnError` even when cancelled. On every other unexpected error, `session-http` answers 500 and reports the failure the same way. However, every other cancelled request writes no response body, writes no log line and makes no `Config.OnError` call.
+
+When `RequireUser` refuses access, it logs `refused request` once at Debug level with the reason `missing access cookie` or `invalid access token`, while a cross-site refusal (403) writes no log line.
+
 ## Schema
 
 The `replaced_by` foreign key of `refresh_token` uses `ON DELETE NO ACTION`. Delete a rotated token before its successor, or delete both in one statement.
@@ -72,7 +168,7 @@ From the repository root, export `PGPASSWORD` with a test password and keep the 
 
 ```sh
 export TEST_DATABASE_URL='postgres://auth@localhost:54329/auth?sslmode=disable'
-docker compose -f docker/compose.yaml up -d --wait postgres
+podman compose -f docker/compose.yaml up -d --wait postgres
 ```
 
 ## Gate
