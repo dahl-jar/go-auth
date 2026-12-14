@@ -3,17 +3,20 @@ package sessionhttptests
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/dahl-jar/go-auth/library/session"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
+	"github.com/dahl-jar/go-auth/library/session-http/tests/mocks"
 )
 
 const (
@@ -34,63 +37,6 @@ type response struct {
 	status int
 	header http.Header
 	body   []byte
-}
-
-func send(t *testing.T, client *http.Client, req *http.Request) response {
-	t.Helper()
-	res, err := client.Do(req)
-	must(t, err)
-	body, readErr := io.ReadAll(res.Body)
-	closeErr := res.Body.Close()
-	must(t, readErr)
-	must(t, closeErr)
-	return response{res.StatusCode, res.Header.Clone(), body}
-}
-
-func record(handler http.Handler, req *http.Request) response {
-	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, req)
-	return response{w.Code, w.Header().Clone(), w.Body.Bytes()}
-}
-
-func request(t *testing.T, f *fixture, method, path, body string) *http.Request {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, f.server.URL+path, strings.NewReader(body))
-	must(t, err)
-	if method == http.MethodPost {
-		req.Header.Set(contentType, jsonType)
-	}
-	return req
-}
-
-func credentials(t *testing.T, input session.LoginInput) string {
-	t.Helper()
-	b, err := json.Marshal(map[string]any{"identifier": input.Identifier, "password": input.Password, "remember": input.Remember})
-	must(t, err)
-	return string(b)
-}
-
-func login(t *testing.T, f *fixture, client *http.Client, input session.LoginInput) response {
-	t.Helper()
-	return send(t, client, request(t, f, http.MethodPost, loginPath, credentials(t, input)))
-}
-
-func (f *fixture) withCookie(t *testing.T, path, name, value string) *http.Request {
-	t.Helper()
-	method := http.MethodPost
-	if path == protectedPath {
-		method = http.MethodGet
-	}
-	req := request(t, f, method, path, "")
-	if value != "" {
-		req.AddCookie(&http.Cookie{Name: name, Value: value})
-	}
-	return req
-}
-
-func (f *fixture) action(t *testing.T, path, token string) response {
-	t.Helper()
-	return send(t, f.server.Client(), f.withCookie(t, path, refreshName, token))
 }
 
 func wantHeader(t *testing.T, got response, name string, values ...string) {
@@ -146,28 +92,23 @@ func wantGrant(t *testing.T, got response, id int64) {
 	wantJSON(t, got, http.StatusOK, jsonType, fmt.Sprintf(`{"userId":%d}`, id))
 }
 
-type pair struct{ access, renew string }
+type sessionTokens struct{ access, refreshToken string }
 
-func (f *fixture) wantCookieGrant(t *testing.T, got response, id int64, config sessionhttp.Config, expires time.Time) pair {
+func (f *fixture) wantCookieGrant(t *testing.T, got response, id int64, config sessionhttp.Config, expires time.Time) sessionTokens {
 	t.Helper()
 	wantGrant(t, got, id)
-	access, renew := wantCookies(t, got, config, expires)
+	access, refreshToken := wantCookies(t, got, config, expires)
 	owner, err := f.sessions.CheckAccessToken(t.Context(), access)
 	must(t, err)
 	if owner != id {
 		t.Fatal("wrong access token owner")
 	}
-	return pair{access, renew}
+	return sessionTokens{access, refreshToken}
 }
 
-func (f *fixture) wantSessionGrant(t *testing.T, got response, id int64) pair {
+func (f *fixture) wantSessionGrant(t *testing.T, got response, id int64) sessionTokens {
 	t.Helper()
 	return f.wantCookieGrant(t, got, id, sessionhttp.Config{}, time.Time{})
-}
-
-func (f *fixture) start(t *testing.T, id int64, input session.LoginInput) pair {
-	t.Helper()
-	return f.wantSessionGrant(t, login(t, f, f.newClient(t), input), id)
 }
 
 func wantLogout(t *testing.T, got response, config sessionhttp.Config) {
@@ -227,12 +168,11 @@ func wantCookies(t *testing.T, got response, config sessionhttp.Config, expires 
 	return access, refresh
 }
 
-func wantPrivateTokens(t *testing.T, got response, access, renew string) {
+func wantPrivateTokens(t *testing.T, got response, access, refreshToken string) {
 	t.Helper()
-	var headers bytes.Buffer
-	must(t, got.header.Write(&headers))
-	for _, token := range []string{access, renew} {
-		if bytes.Count(headers.Bytes(), []byte(token)) != 1 || bytes.Contains(got.body, []byte(token)) {
+	encoded := headerBytes(t, got)
+	for _, token := range []string{access, refreshToken} {
+		if bytes.Count(encoded, []byte(token)) != 1 || bytes.Contains(got.body, []byte(token)) {
 			t.Fatal("token outside its own cookie")
 		}
 	}
@@ -296,5 +236,188 @@ func (f *fixture) wantFailure(t *testing.T, route string, match func(error) bool
 	f.wantLog(t, "ERROR", "request failed", "route", route)
 	if len(f.causes) != 1 || !match(f.causes[0]) {
 		t.Fatal("expected one callback with original cause")
+	}
+}
+
+func (f *fixture) wantJar(t *testing.T, path string, want map[string]string) {
+	t.Helper()
+	req := request(t, f, http.MethodGet, path, "")
+	cookies := f.client.Jar.Cookies(req.URL)
+	if len(cookies) != len(want) {
+		t.Fatalf("unexpected cookie count on %s", path)
+	}
+	for _, c := range cookies {
+		if value, ok := want[c.Name]; !ok || c.Value != value {
+			t.Fatalf("unexpected cookie on %s", path)
+		}
+		delete(want, c.Name)
+	}
+}
+
+func wantRotation(t *testing.T, first, next sessionTokens) {
+	t.Helper()
+	if first.access == next.access || first.refreshToken == next.refreshToken {
+		t.Fatal("rotation reused a token")
+	}
+}
+
+func blockedRevocation(err error) bool {
+	pg, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pg.ConstraintName == "no_revoke"
+}
+
+func headerBytes(t *testing.T, got response) []byte {
+	t.Helper()
+	var encoded bytes.Buffer
+	must(t, got.header.Write(&encoded))
+	return encoded.Bytes()
+}
+
+func wantSameResponse(t *testing.T, got, want response) {
+	t.Helper()
+	if !bytes.Equal(headerBytes(t, got), headerBytes(t, want)) || !bytes.Equal(got.body, want.body) {
+		t.Fatal("login responses differ")
+	}
+}
+
+func (f *fixture) wantNoSessions(t *testing.T) {
+	t.Helper()
+	rows, err := f.pool.Query(t.Context(), mocks.ReadRefreshTokenIDs)
+	must(t, err)
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("failed login created a session")
+	}
+	must(t, rows.Err())
+}
+
+func (f *fixture) wantInvalidRefresh(t *testing.T, got response) {
+	t.Helper()
+	wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
+	f.wantQuiet(t)
+}
+
+func (f *fixture) wantRevoked(t *testing.T, token string) {
+	t.Helper()
+	f.wantInvalidRefresh(t, f.postWithRefreshToken(t, refresh, token))
+}
+
+func (f *fixture) wantRenewable(t *testing.T, token string, id int64) {
+	t.Helper()
+	f.wantSessionGrant(t, f.postWithRefreshToken(t, refresh, token), id)
+}
+
+func (f *fixture) wantHiddenFailure(t *testing.T, got response, route string, match func(error) bool) {
+	t.Helper()
+	wantProblem(t, got, http.StatusInternalServerError, unexpected, nil)
+	if f.calls.Load() != 0 {
+		t.Fatal("failed request reached protected code")
+	}
+	f.wantFailure(t, route, match)
+	if f.errorContext.Value(requestKey{}) != route {
+		t.Fatal("error callback lost request value")
+	}
+}
+
+func (f *fixture) wantCancelled(t *testing.T, got response) {
+	t.Helper()
+	if len(got.body) != 0 || len(got.header) != 0 || f.calls.Load() != 0 {
+		t.Fatal("cancelled request wrote a response or reached next")
+	}
+	f.wantQuiet(t)
+}
+
+func (f *fixture) wantReplayFailure(t *testing.T, w cancelOnStatus, id int64) {
+	t.Helper()
+	got := response{w.Code, w.Header(), w.Body.Bytes()}
+	wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
+	f.wantFailure(t, "refresh", func(err error) bool { return errors.Is(err, session.ErrInvalidRefreshToken) && blockedRevocation(err) })
+	if f.errorContext.Value(requestKey{}) != id {
+		t.Fatal("replay callback lost request value")
+	}
+	if f.errorContext.Err() != nil {
+		t.Fatal("replay callback inherited cancellation")
+	}
+}
+
+func (f *fixture) wantLogoutLimit(t *testing.T, got response, token string, id int64, withinLimit bool) {
+	t.Helper()
+	if withinLimit {
+		wantLogout(t, got, sessionhttp.Config{})
+		f.wantRevoked(t, token)
+		return
+	}
+	wantProblem(t, got, http.StatusBadRequest, "Too many refresh cookies", nil)
+	f.wantRenewable(t, token, id)
+}
+
+func wantMountPanic(t *testing.T, got any, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("mount panic = %v, want %q", got, want)
+	}
+}
+
+func (f *fixture) wantRefusal(t *testing.T, got response, reason string) {
+	t.Helper()
+	wantProblem(t, got, http.StatusUnauthorized, required, nil)
+	f.wantLog(t, "DEBUG", "refused request", "reason", reason)
+	if len(f.causes) != 0 || f.calls.Load() != 0 {
+		t.Fatal("refusal reached callback or protected handler")
+	}
+}
+
+func wantCustomAccess(t *testing.T, got response, req *http.Request, calls int) {
+	t.Helper()
+	if owner, ok := sessionhttp.UserID(req.Context()); ok || owner != 0 || calls != 1 || got.status != http.StatusNoContent {
+		t.Fatal("custom cookie or original context mismatch")
+	}
+}
+
+func (f *fixture) wantProtectedUser(t *testing.T, got response, id int64) {
+	t.Helper()
+	if f.calls.Load() != 1 || got.status != http.StatusOK || string(got.body) != strconv.FormatInt(id, userIDBase) {
+		t.Fatal("protected handler did not receive the verified user once")
+	}
+}
+
+func (f *fixture) wantCharsetAccepted(t *testing.T, path string, got response, body *failingBody, id int64) {
+	t.Helper()
+	if body.read {
+		t.Fatal("action read a non-login body")
+	}
+	switch path {
+	case loginPath:
+		wantGrant(t, got, id)
+	case refresh:
+		wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
+	case logout, logoutAll:
+		wantLogout(t, got, sessionhttp.Config{})
+	}
+	f.resetReports()
+}
+
+func (f *fixture) wantRememberedRotations(t *testing.T, id int64, expires time.Time, first sessionTokens, rotated, renewed response) {
+	t.Helper()
+	next := f.wantCookieGrant(t, rotated, id, sessionhttp.Config{}, expires)
+	last := f.wantCookieGrant(t, renewed, id, sessionhttp.Config{}, expires)
+	wantRotation(t, first, next)
+	wantRotation(t, next, last)
+}
+
+func (f *fixture) wantBothRenewable(t *testing.T, config sessionhttp.Config, first, second userSession) {
+	t.Helper()
+	for _, user := range []userSession{first, second} {
+		renewed := f.postWithRefreshToken(t, refresh, user.tokens.refreshToken)
+		f.wantCookieGrant(t, renewed, user.id, config, time.Time{})
+	}
+}
+
+func (f *fixture) wantCrossSiteDenied(t *testing.T, denied response) {
+	t.Helper()
+	wantProblem(t, denied, http.StatusForbidden, "Cross-origin request refused", nil)
+	f.wantQuiet(t)
+	if f.calls.Load() != 0 {
+		t.Fatal("cross-site request reached protected code")
 	}
 }

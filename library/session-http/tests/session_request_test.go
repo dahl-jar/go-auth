@@ -1,7 +1,6 @@
 package sessionhttptests
 
 import (
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,13 +16,13 @@ const (
 )
 
 func TestShouldRequirePost(t *testing.T) {
-	f, id, input := verifiedFixture(t)
-	signedIn := login(t, f, f.client, input)
-	f.wantSessionGrant(t, signedIn, id)
+	f, _ := browserFixture(t)
 	for _, path := range []string{loginPath, refresh, logout, logoutAll} {
 		t.Run("should refuse GET "+path, func(t *testing.T) {
 			req := request(t, f, http.MethodGet, path, "")
-			got := send(t, f.client, req)
+
+			got := sendRequest(t, f.client, req)
+
 			wantProblem(t, got, http.StatusMethodNotAllowed, "Method not allowed", nil)
 			wantHeader(t, got, "Allow", http.MethodPost)
 			f.wantQuiet(t)
@@ -31,42 +30,15 @@ func TestShouldRequirePost(t *testing.T) {
 	}
 }
 
-type failingBody struct {
-	read bool
-}
-
-func (b *failingBody) Read([]byte) (int, error) {
-	b.read = true
-	return 0, io.ErrUnexpectedEOF
-}
-
 func TestShouldRequireJSON(t *testing.T) {
 	f, id, input := verifiedFixture(t)
 	for _, path := range []string{loginPath, refresh, logout, logoutAll} {
 		t.Run("should accept charset on "+path, func(t *testing.T) {
-			req := request(t, f, http.MethodPost, path, credentials(t, input))
-			req.Header.Set(contentType, jsonType+"; charset=utf-8")
-			body := new(failingBody)
-			if path != loginPath {
-				req.Body = io.NopCloser(body)
-			}
-			if path == logoutAll {
-				tokens := f.start(t, id, input)
-				req.AddCookie(&http.Cookie{Name: accessName, Value: tokens.access})
-			}
-			got := record(f.server.Config.Handler, req)
-			if body.read {
-				t.Fatal("action read a non-login body")
-			}
-			switch path {
-			case loginPath:
-				wantGrant(t, got, id)
-			case refresh:
-				wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
-			case logout, logoutAll:
-				wantLogout(t, got, sessionhttp.Config{})
-			}
-			f.resetReports()
+			req, body := f.charsetRequest(t, path, id, input)
+
+			result := serveRequest(f.server.Config.Handler, req)
+
+			f.wantCharsetAccepted(t, path, result, body, id)
 		})
 		types := map[string]string{"plain text": "text/plain"}
 		if path == loginPath {
@@ -74,16 +46,10 @@ func TestShouldRequireJSON(t *testing.T) {
 		}
 		for name, media := range types {
 			t.Run("should reject "+name+" media type on "+path, func(t *testing.T) {
-				body := ""
-				if path == loginPath {
-					body = credentials(t, input)
-				}
-				req := request(t, f, http.MethodPost, path, body)
-				req.Header.Del(contentType)
-				if media != "" {
-					req.Header.Set(contentType, media)
-				}
-				got := record(f.server.Config.Handler, req)
+				req := f.unsupportedRequest(t, path, media, input)
+
+				got := serveRequest(f.server.Config.Handler, req)
+
 				wantProblem(t, got, http.StatusUnsupportedMediaType, "Unsupported media type", nil)
 				f.wantQuiet(t)
 			})
@@ -94,7 +60,10 @@ func TestShouldRequireJSON(t *testing.T) {
 func TestShouldAcceptSpaceOnlyPassword(t *testing.T) {
 	f := newFixture(t, sessionhttp.Config{})
 	id, input := f.seedWithPassword(t, mocks.Verified, strings.Repeat(" ", 20))
-	f.start(t, id, input)
+
+	signedIn := login(t, f, f.newClient(t), input)
+
+	f.wantSessionGrant(t, signedIn, id)
 }
 
 func TestShouldRejectMalformedLogin(t *testing.T) {
@@ -111,7 +80,9 @@ func TestShouldRejectMalformedLogin(t *testing.T) {
 	} {
 		t.Run("should reject "+name, func(t *testing.T) {
 			req := request(t, f, http.MethodPost, loginPath, body)
-			got := record(f.handlers.Login(), req)
+
+			got := serveRequest(f.handlers.Login(), req)
+
 			wantProblem(t, got, http.StatusBadRequest, "Malformed request body", nil)
 			f.wantQuiet(t)
 		})
@@ -128,12 +99,13 @@ func TestShouldLimitLoginBytes(t *testing.T) {
 	} {
 		t.Run("should enforce the "+tc.name+" limit", func(t *testing.T) {
 			f := newFixture(t, sessionhttp.Config{MaxBodyBytes: tc.configured})
-			id, input := f.seed(t, mocks.Verified)
-			valid := credentials(t, input)
-			padded := valid + strings.Repeat(" ", tc.limit-len(valid))
+			id, padded := f.paddedLogin(t, tc.limit)
 			req := request(t, f, http.MethodPost, loginPath, padded)
-			got := send(t, f.client, req)
+
+			got := sendRequest(t, f.client, req)
+
 			f.wantSessionGrant(t, got, id)
+
 			oversized := map[string]string{"valid": padded + " "}
 			if tc.configured == 0 {
 				oversized["malformed"] = "!" + padded
@@ -144,7 +116,9 @@ func TestShouldLimitLoginBytes(t *testing.T) {
 					if name == "malformed" {
 						req.ContentLength = unknownLength
 					}
-					got := record(f.handlers.Login(), req)
+
+					got := serveRequest(f.handlers.Login(), req)
+
 					wantProblem(t, got, http.StatusRequestEntityTooLarge, "Request body too large", nil)
 					f.wantQuiet(t)
 				})

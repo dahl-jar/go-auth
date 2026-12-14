@@ -1,8 +1,6 @@
 package sessionhttptests
 
 import (
-	"bytes"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,7 +37,9 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 			t.Parallel()
 			config := sessionhttp.Config{Sessions: new(session.Service), RefreshPath: refreshPath}
 			tc.change(&config)
+
 			handlers, err := sessionhttp.NewHandlers(config)
+
 			if handlers != nil || err == nil || err.Error() != tc.want {
 				t.Errorf("NewHandlers returned handlers=%t, error=%v, want nil handlers and %q", handlers != nil, err, tc.want)
 			}
@@ -48,20 +48,14 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 }
 
 func TestShouldUseSessionDefaults(t *testing.T) {
-	var logs bytes.Buffer
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	h, err := sessionhttp.NewHandlers(sessionhttp.Config{Sessions: new(session.Service), RefreshPath: refreshPath})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	logs := captureDefaultLogs(t)
+	handlers := defaultHandlers(t)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-	w := httptest.NewRecorder()
-	h.RequireUser(http.NotFoundHandler()).ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized || !strings.Contains(logs.String(), "missing access cookie") {
-		t.Errorf("missing cookie: status %d, default log %q, want 401 and refusal reason", w.Code, logs.String())
+
+	denied := serveRequest(handlers.RequireUser(http.NotFoundHandler()), req)
+
+	if denied.status != http.StatusUnauthorized || !strings.Contains(logs.String(), "missing access cookie") {
+		t.Errorf("missing cookie: status %d, default log %q, want 401 and refusal reason", denied.status, logs.String())
 	}
 }
 
@@ -80,24 +74,19 @@ func TestShouldPanicForUninitializedHandlers(t *testing.T) {
 	} {
 		t.Run("should panic when mounting "+name+" handlers", func(t *testing.T) {
 			t.Parallel()
-			defer func() {
-				if got := recover(); got != want {
-					t.Errorf("mount panic = %v, want %q", got, want)
-				}
-			}()
-			mount()
+
+			panicValue := mountPanic(mount)
+
+			wantMountPanic(t, panicValue, want)
 		})
 	}
 }
 
 func TestShouldPanicForNilNextHandler(t *testing.T) {
 	const want = "sessionhttp: nil next handler"
-	h, err := sessionhttp.NewHandlers(sessionhttp.Config{Sessions: new(session.Service), RefreshPath: refreshPath})
-	must(t, err)
-	defer func() {
-		if got := recover(); got != want {
-			t.Errorf("mount panic = %v, want %q", got, want)
-		}
-	}()
-	h.RequireUser(nil)
+	handlers := defaultHandlers(t)
+
+	panicValue := mountPanic(func() http.Handler { return handlers.RequireUser(nil) })
+
+	wantMountPanic(t, panicValue, want)
 }
