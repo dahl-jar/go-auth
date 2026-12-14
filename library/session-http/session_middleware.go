@@ -8,10 +8,7 @@ import (
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
 )
 
-const (
-	refusalReason      = "reason"
-	invalidAccessToken = "invalid access token"
-)
+const invalidAccessToken = "invalid access token"
 
 type userIDKey struct{}
 
@@ -59,7 +56,7 @@ func (h *Handlers) RequireUser(next http.Handler) http.Handler {
 }
 
 func (h *Handlers) refuseAccess(w http.ResponseWriter, r *http.Request, reason string) {
-	h.config.Logger.DebugContext(r.Context(), "refused request", refusalReason, reason)
+	h.config.Logger.DebugContext(r.Context(), "refused request", "reason", reason)
 	writeProblem(w, http.StatusUnauthorized, "Authentication required")
 }
 
