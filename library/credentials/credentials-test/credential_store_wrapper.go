@@ -94,9 +94,9 @@ func (wrapped *transaction) LockUserByID(ctx context.Context, id int64) (*creden
 	return wrapped.afterLock(ctx, user, err)
 }
 
-func (wrapped *transaction) Enqueue(ctx context.Context, message outbox.Message, sealed []byte, now time.Time) error {
+func (wrapped *transaction) Enqueue(ctx context.Context, message outbox.Message, sealed []byte, now time.Time) (int64, error) {
 	if message.Token != "" {
-		return errPlainToken
+		return 0, errPlainToken
 	}
 	return wrapped.Tx.Enqueue(ctx, message, sealed, now)
 }

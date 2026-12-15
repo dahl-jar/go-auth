@@ -116,11 +116,12 @@ func (service *Service) issue(ctx context.Context, transaction credentials.Tx, u
 	}
 	token := opaquetoken.New()
 	expiresAt := now.Add(service.config.TokenLifetime)
-	if err := transaction.InsertResetToken(ctx, user.ID, service.tokens.Digest(token), now, expiresAt); err != nil {
+	message := outbox.Message{Kind: outbox.KindPasswordReset, Recipient: user.Email, ExpiresAt: expiresAt}
+	mailID, err := transaction.Enqueue(ctx, message, service.sealer.Seal(token, message.TokenBinding()), now)
+	if err != nil {
 		return err
 	}
-	message := outbox.Message{Kind: outbox.KindPasswordReset, Recipient: user.Email, ExpiresAt: expiresAt}
-	return transaction.Enqueue(ctx, message, service.sealer.Seal(token, message.TokenBinding()), now)
+	return transaction.InsertResetToken(ctx, user.ID, service.tokens.Digest(token), mailID, now, expiresAt)
 }
 
 func (service *Service) Reset(ctx context.Context, input Input) error {
@@ -215,7 +216,7 @@ func (service *Service) redeem(ctx context.Context, transaction credentials.Tx, 
 		return credentials.Result{}, err
 	}
 	notice := outbox.Message{Kind: outbox.KindPasswordChanged, Recipient: user.Email, ExpiresAt: now.Add(service.config.NoticeLifetime)}
-	if err := transaction.Enqueue(ctx, notice, nil, now); err != nil {
+	if _, err := transaction.Enqueue(ctx, notice, nil, now); err != nil {
 		return credentials.Result{}, err
 	}
 	return credentials.Result{UserID: user.ID, Outcome: "reset"}, nil
@@ -232,10 +233,10 @@ func replace(ctx context.Context, transaction credentials.Tx, user credentials.S
 }
 
 func clearReset(ctx context.Context, transaction credentials.Tx, user credentials.StoredUser) error {
-	if err := transaction.DeleteResetTokens(ctx, user.ID); err != nil {
+	if err := transaction.DeleteResetMail(ctx, user.ID); err != nil {
 		return err
 	}
-	return transaction.DeleteResetMail(ctx, user.Email)
+	return transaction.DeleteResetTokens(ctx, user.ID)
 }
 
 func (service *Service) PurgeExpired(ctx context.Context) (int64, error) {

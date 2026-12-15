@@ -35,18 +35,14 @@ func TestShouldHideSecrets(t *testing.T) {
 }
 
 func TestShouldRejectInvalidSettings(t *testing.T) {
-	const (
-		missingStore  = "change: missing credential store"
-		missingHasher = "change: missing password hasher"
-	)
 	fixture := credentialstest.NewFixture(t)
 	for _, setting := range []struct {
 		name    string
 		edit    func(*change.Config)
 		message string
 	}{
-		{"should reject config when missing store", func(config *change.Config) { config.Store = nil }, missingStore},
-		{"should reject config when missing hasher", func(config *change.Config) { config.Passwords = nil }, missingHasher},
+		{"should reject config when missing store", func(config *change.Config) { config.Store = nil }, "change: missing credential store"},
+		{"should reject config when missing hasher", func(config *change.Config) { config.Passwords = nil }, "change: missing password hasher"},
 		{"should reject config when missing policy", func(config *change.Config) { config.Policy = nil }, "change: missing password policy"},
 		{"should reject notice lifetime when below one second", func(config *change.Config) { config.NoticeLifetime = time.Second - time.Nanosecond }, "change: NoticeLifetime requires at least one second"},
 		{"should reject short hash key", func(config *change.Config) { config.TokenHashKey = config.TokenHashKey[:opaquetoken.MinKeyBytes-1] }, "opaquetoken: key requires 32 bytes or more"},

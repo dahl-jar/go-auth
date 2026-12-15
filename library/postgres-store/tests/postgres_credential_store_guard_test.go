@@ -109,9 +109,10 @@ func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 	fixture := newCredentialFixture(t)
 	ctx := fixture.accounts.ctx
 	first, prior, foreign := fixture.links()
-	fixture.seedLinks(t, first, prior, foreign)
 	mailbox := outboxFixture{pool: fixture.accounts.pool}
 	reset := mailbox.seed(t, fixture.mail(outbox.KindPasswordReset, fixture.user.email))
+	first.mailID = reset.ID
+	fixture.seedLinks(t, first, prior, foreign)
 	sessions := fixture.sessions(t)
 	notice := fixture.mail(outbox.KindPasswordChanged, fixture.user.email)
 
@@ -119,7 +120,8 @@ func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 		if err := fixture.replace(ctx, transaction); err != nil {
 			return err
 		}
-		return transaction.Enqueue(ctx, registrationMessage(notice), []byte{}, notice.CreatedAt)
+		_, err := transaction.Enqueue(ctx, registrationMessage(notice), []byte{}, notice.CreatedAt)
+		return err
 	})
 
 	wantConstraint(t, err, mocks.SealedCheck)

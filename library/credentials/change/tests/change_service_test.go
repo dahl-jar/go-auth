@@ -117,6 +117,23 @@ func TestShouldKeepCallerSession(t *testing.T) {
 
 		wantKeptSession(t, fixture, before, err, noticeLifetime)
 	})
+	t.Run("should remove reset mail for the previous address", func(t *testing.T) {
+		const newEmail = "new@example.com"
+		fixture := credentialstest.NewFixture(t)
+		fixture.Seed(t)
+		fixture.Link(t, credentialstest.OwnerEmail)
+		advance(fixture)
+		updateOwner(t, t.Context(), fixture, newEmail, freshHash(t, fixture), nil)
+		service := fixture.ChangeService(t)
+
+		err := service.Change(t.Context(), changeInput(fixture))
+
+		wantChanged(t, fixture, err)
+		rows := postgresstoretest.ReadOutboxRows(t, fixture.Pool)
+		if len(rows) != 1 || rows[0].Kind != "password_changed" || rows[0].Recipient != newEmail {
+			t.Fatalf("got %d outbox rows, want only a password change notice for the new address", len(rows))
+		}
+	})
 }
 
 func TestShouldEndAllSessions(t *testing.T) {

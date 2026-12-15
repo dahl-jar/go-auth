@@ -54,6 +54,9 @@ var lockResetToken string
 //go:embed queries/credentials/token/delete_reset_tokens.sql
 var deleteResetTokens string
 
+//go:embed queries/credentials/mail/delete_reset_mail.sql
+var deleteResetMail string
+
 //go:embed queries/credentials/token/delete_expired_reset_tokens.sql
 var deleteExpiredResetTokens string
 
@@ -116,8 +119,8 @@ func (transaction *credentialTx) LastResetAt(ctx context.Context, userID int64) 
 	return utcTime(last), nil
 }
 
-func (transaction *credentialTx) InsertResetToken(ctx context.Context, userID int64, digest string, issuedAt, expiresAt time.Time) error {
-	_, err := transaction.tx.Exec(ctx, insertResetToken, userID, digest, issuedAt, expiresAt)
+func (transaction *credentialTx) InsertResetToken(ctx context.Context, userID int64, digest string, mailID int64, issuedAt, expiresAt time.Time) error {
+	_, err := transaction.tx.Exec(ctx, insertResetToken, userID, digest, mailID, issuedAt, expiresAt)
 	return err
 }
 
@@ -130,8 +133,8 @@ func (transaction *credentialTx) DeleteResetTokens(ctx context.Context, userID i
 	return err
 }
 
-func (transaction *credentialTx) DeleteResetMail(ctx context.Context, recipient string) error {
-	_, err := transaction.tx.Exec(ctx, deleteRecipientMail, outbox.KindPasswordReset, recipient)
+func (transaction *credentialTx) DeleteResetMail(ctx context.Context, userID int64) error {
+	_, err := transaction.tx.Exec(ctx, deleteResetMail, userID)
 	return err
 }
 
@@ -154,9 +157,10 @@ func (transaction *credentialTx) RevokeSessions(ctx context.Context, userID int6
 	return err
 }
 
-func (transaction *credentialTx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, timestamp time.Time) error {
-	_, err := transaction.tx.Exec(ctx, insertOutboxMessage, message.Kind, message.Recipient, sealedToken, message.ExpiresAt, timestamp)
-	return err
+func (transaction *credentialTx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, timestamp time.Time) (int64, error) {
+	var mailID int64
+	err := transaction.tx.QueryRow(ctx, insertOutboxMessage, message.Kind, message.Recipient, sealedToken, message.ExpiresAt, timestamp).Scan(&mailID)
+	return mailID, err
 }
 
 func scanCredentialUser(row pgx.Row) (*credentials.StoredUser, error) {

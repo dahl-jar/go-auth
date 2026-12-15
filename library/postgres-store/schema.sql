@@ -66,6 +66,7 @@ CREATE INDEX idx_refresh_token_user ON refresh_token (user_id);
 CREATE TABLE password_reset_token (
     token_hash TEXT PRIMARY KEY,
     user_id BIGINT NOT NULL REFERENCES app_user (user_id) ON DELETE CASCADE,
+    mail_id BIGINT,
     issued_at TIMESTAMPTZ NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,

@@ -138,10 +138,10 @@ func (fixture credentialFixture) replace(ctx context.Context, transaction creden
 	if err := transaction.RevokeSessions(ctx, fixture.userID, "", fixture.accounts.now); err != nil {
 		return err
 	}
-	if err := transaction.DeleteResetTokens(ctx, fixture.userID); err != nil {
+	if err := transaction.DeleteResetMail(ctx, fixture.userID); err != nil {
 		return err
 	}
-	return transaction.DeleteResetMail(ctx, fixture.user.email)
+	return transaction.DeleteResetTokens(ctx, fixture.userID)
 }
 
 func wantDatabaseError(t *testing.T, err error, code string) {

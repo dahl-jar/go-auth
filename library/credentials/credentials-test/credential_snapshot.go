@@ -3,6 +3,7 @@ package credentialstest
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"slices"
@@ -41,6 +42,7 @@ type userRow struct {
 }
 
 type linkRow struct {
+	MailID          sql.NullInt64
 	UserID          int64
 	Digest          string
 	Issued, Expires time.Time
@@ -92,7 +94,7 @@ func sameUser(first, second userRow) bool {
 }
 
 func sameLink(first, second linkRow) bool {
-	return first.UserID == second.UserID && first.Digest == second.Digest && first.Attempts == second.Attempts &&
+	return first.UserID == second.UserID && first.Digest == second.Digest && first.Attempts == second.Attempts && first.MailID == second.MailID &&
 		first.Issued.Equal(second.Issued) && first.Expires.Equal(second.Expires)
 }
 

@@ -133,10 +133,10 @@ func (service *Service) replace(ctx context.Context, transaction credentials.Tx,
 	if err := transaction.RevokeSessions(ctx, userID, keptTokenHash, timestamp); err != nil {
 		return credentials.Result{}, err
 	}
-	if err := transaction.DeleteResetTokens(ctx, userID); err != nil {
+	if err := transaction.DeleteResetMail(ctx, userID); err != nil {
 		return credentials.Result{}, err
 	}
-	if err := transaction.DeleteResetMail(ctx, user.Email); err != nil {
+	if err := transaction.DeleteResetTokens(ctx, userID); err != nil {
 		return credentials.Result{}, err
 	}
 	message := outbox.Message{
@@ -144,7 +144,7 @@ func (service *Service) replace(ctx context.Context, transaction credentials.Tx,
 		Recipient: user.Email,
 		ExpiresAt: timestamp.Add(service.config.NoticeLifetime),
 	}
-	if err := transaction.Enqueue(ctx, message, nil, timestamp); err != nil {
+	if _, err := transaction.Enqueue(ctx, message, nil, timestamp); err != nil {
 		return credentials.Result{}, err
 	}
 	return credentials.Result{UserID: userID, Outcome: "password_changed"}, nil

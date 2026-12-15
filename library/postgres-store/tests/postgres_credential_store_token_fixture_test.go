@@ -15,7 +15,7 @@ import (
 
 type resetRow struct {
 	digest          string
-	userID          int64
+	userID, mailID  int64
 	issued, expires time.Time
 	attempts        int
 }
@@ -41,13 +41,13 @@ func (fixture credentialFixture) links() (resetRow, resetRow, resetRow) {
 }
 
 func (link resetRow) insert(ctx context.Context, transaction credentials.Tx) error {
-	return transaction.InsertResetToken(ctx, link.userID, link.digest, link.issued, link.expires)
+	return transaction.InsertResetToken(ctx, link.userID, link.digest, link.mailID, link.issued, link.expires)
 }
 
 func (fixture credentialFixture) seedLinks(t *testing.T, links ...resetRow) {
 	t.Helper()
 	for _, link := range links {
-		fixture.accounts.execute(t, mocks.SeedResetToken, link.digest, link.userID, link.issued, link.expires, link.attempts)
+		fixture.accounts.execute(t, mocks.SeedResetToken, link.digest, link.userID, link.issued, link.expires, link.attempts, link.mailID)
 	}
 }
 
