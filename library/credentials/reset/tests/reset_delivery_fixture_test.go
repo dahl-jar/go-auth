@@ -6,17 +6,18 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
 	"github.com/dahl-jar/go-auth/library/credentials/reset"
-	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
-	"github.com/dahl-jar/go-auth/library/session"
 )
 
 const (
@@ -41,37 +42,20 @@ func prepared(t *testing.T) (*credentialstest.Fixture, credentialstest.Snapshot,
 	t.Helper()
 	fixture := seeded(t)
 	before := fixture.Prepare(t)
-	fixture.Now = fixture.Now.Add(time.Second)
+	fixture.Clock.Advance(time.Second)
 	return fixture, before, reset.Input{Token: opened(t, fixture), NewPassword: fixture.New}
 }
 
 func opened(t *testing.T, fixture *credentialstest.Fixture) string {
 	t.Helper()
-	sealer, err := opaquetoken.NewSealer(fixture.SealKeys)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sealer := testsetup.NewTokenSealer(t, fixture.SealKeys...)
 	for _, row := range postgresstoretest.ReadOutboxRows(t, fixture.Pool) {
 		if row.Kind == outbox.KindPasswordReset && row.Recipient == credentialstest.OwnerEmail {
-			message := outbox.Message{Kind: row.Kind, Recipient: row.Recipient}
-			token, err := sealer.Open(row.SealedToken, message.TokenBinding())
-			if err != nil {
-				t.Fatal(err)
-			}
-			return token
+			return testrows.OpenOutboxToken(t, sealer, row)
 		}
 	}
 	t.Fatal("missing owner reset mail")
 	return ""
-}
-
-func login(t *testing.T, fixture *credentialstest.Fixture, password string) session.Grant {
-	t.Helper()
-	grant, err := fixture.Sessions.Login(t.Context(), session.LoginInput{Identifier: credentialstest.OwnerEmail, Password: password})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return grant
 }
 
 func number(value int64) json.Number { return json.Number(strconv.FormatInt(value, 10)) }
@@ -96,9 +80,9 @@ func success(userID int64) map[string]any {
 
 func wantReplacement(t *testing.T, fixture *credentialstest.Fixture, before credentialstest.Snapshot, input reset.Input, err error, lifetime time.Duration) {
 	t.Helper()
-	credentialstest.WantError(t, err, nil)
+	testlogs.WantError(t, err, nil)
 	fixture.WantLog(t, success(fixture.UserID))
-	fixture.WantReplacement(t, before, "", input.NewPassword, fixture.Now.Add(lifetime).UTC().Truncate(time.Microsecond))
+	fixture.WantReplacement(t, before, "", input.NewPassword, fixture.Clock.Now().Add(lifetime).UTC().Truncate(time.Microsecond))
 }
 
 func execute(t *testing.T, fixture *credentialstest.Fixture, query string, arguments ...any) {
@@ -111,7 +95,7 @@ func execute(t *testing.T, fixture *credentialstest.Fixture, query string, argum
 func databaseState(t *testing.T, fixture *credentialstest.Fixture) string {
 	t.Helper()
 	var tables []any
-	for _, query := range []string{credentialstest.ReadUsers, credentialstest.ReadLinks, credentialstest.ReadSessions} {
+	for _, query := range []string{testrows.ReadUsersQuery, testrows.ReadResetTokensQuery, testrows.ReadRefreshTokensQuery} {
 		rows, err := fixture.Pool.Query(t.Context(), query)
 		if err != nil {
 			t.Fatal(err)
@@ -166,12 +150,12 @@ func wantDelivery(t *testing.T, fixture *credentialstest.Fixture, token string) 
 		t.Fatal(err)
 	}
 	ctx, cancel := deadline(t)
-	done := launch(t, cancel, func() error { return relay.Run(ctx) })
+	done := testlocks.Start(t, ctx, func(ctx context.Context) error { return relay.Run(ctx) }).Result
 	select {
 	case message := <-delivery:
 		cancel()
-		credentialstest.WantError(t, <-done, context.Canceled)
-		expiry := fixture.Now.UTC().Truncate(time.Microsecond).Add(tokenLifetime)
+		testlogs.WantError(t, <-done, context.Canceled)
+		expiry := fixture.Clock.Now().UTC().Truncate(time.Microsecond).Add(tokenLifetime)
 		if message.Kind != outbox.KindPasswordReset || message.Recipient != credentialstest.OwnerEmail || message.Token != token || !message.ExpiresAt.Equal(expiry) {
 			t.Fatal("delivery differs from queued reset link")
 		}
@@ -187,42 +171,6 @@ func deadline(t *testing.T) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(t.Context(), raceTimeout)
 	t.Cleanup(cancel)
 	return ctx, cancel
-}
-
-func launch(t *testing.T, cancel context.CancelFunc, operation func() error) <-chan error {
-	t.Helper()
-	done := make(chan error, 1)
-	var workers sync.WaitGroup
-	workers.Go(func() { done <- operation() })
-	t.Cleanup(func() { cancel(); workers.Wait() })
-	return done
-}
-
-type barrier struct{ entered, release chan struct{} }
-
-func newBarrier() *barrier {
-	return &barrier{entered: make(chan struct{}), release: make(chan struct{})}
-}
-
-func (gate *barrier) pause(ctx context.Context) error {
-	close(gate.entered)
-	select {
-	case <-gate.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (gate *barrier) wait(t *testing.T, ctx context.Context, done <-chan error) {
-	t.Helper()
-	select {
-	case <-gate.entered:
-	case err := <-done:
-		t.Fatalf("operation ended before barrier: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
 }
 
 func secondService(t *testing.T, fixture *credentialstest.Fixture, before func(context.Context) error) *reset.Service {

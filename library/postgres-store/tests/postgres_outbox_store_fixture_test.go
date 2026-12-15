@@ -7,13 +7,14 @@ import (
 	"errors"
 	"math"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
@@ -91,8 +92,7 @@ func (fixture outboxFixture) wantRows(t *testing.T, want ...mailRow) {
 		t.Fatalf("got %d rows, want %d", len(rows), len(want))
 	}
 	for i, row := range rows {
-		expected := want[i]
-		if row.ID != expected.ID || row.Kind != expected.Kind || row.Recipient != expected.Recipient || !sameSeal(row.SealedToken, expected.SealedToken) || row.AttemptCount != expected.AttemptCount || !sameTimes(row, expected) {
+		if !testrows.EqualOutboxRow(row, want[i]) {
 			t.Fatalf("unexpected row at %d", i)
 		}
 	}
@@ -100,10 +100,6 @@ func (fixture outboxFixture) wantRows(t *testing.T, want ...mailRow) {
 
 func sameSeal(actual, expected []byte) bool {
 	return (actual == nil) == (expected == nil) && bytes.Equal(actual, expected)
-}
-
-func sameTimes(row, expected mailRow) bool {
-	return utc(row.ExpiresAt, expected.ExpiresAt) && utc(row.CreatedAt, expected.CreatedAt) && utc(row.NextAttemptAt, expected.NextAttemptAt)
 }
 
 func utc(actual, expected time.Time) bool {
@@ -151,12 +147,32 @@ func claimTime(t *testing.T, claim outbox.Claim, before, after time.Time) time.T
 	return instant
 }
 
-func wantClaim(t *testing.T, result claimResult, row mailRow, before, after time.Time) mailRow {
+func (fixture outboxFixture) clock(t *testing.T) time.Time {
 	t.Helper()
-	check(t, result.err)
+	return postgresstoretest.DatabaseNow(t, fixture.pool)
+}
+
+func rollback(t *testing.T, ctx context.Context, transaction pgx.Tx) {
+	t.Helper()
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), mocks.TestTimeout)
+	defer cancel()
+	if err := transaction.Rollback(cleanup); !errors.Is(err, pgx.ErrTxClosed) {
+		testlogs.Must(t, err)
+	}
+}
+
+func canceled(ctx context.Context) context.Context {
+	child, cancel := context.WithCancel(ctx)
+	cancel()
+	return child
+}
+
+func (fixture outboxFixture) wantClaimedRow(t *testing.T, result claimResult, row mailRow, before time.Time) mailRow {
+	t.Helper()
+	testlogs.Must(t, result.err)
 	claim := result.claim
 	wantMessage(t, result, row)
-	instant := claimTime(t, claim, before, after)
+	instant := claimTime(t, claim, before, fixture.clock(t))
 	if row.AttemptCount < math.MaxInt64 {
 		row.AttemptCount++
 	}
@@ -174,103 +190,6 @@ func wantClaim(t *testing.T, result claimResult, row mailRow, before, after time
 	return row
 }
 
-func (fixture outboxFixture) clock(t *testing.T) time.Time {
-	t.Helper()
-	return postgresstoretest.DatabaseNow(t, fixture.pool)
-}
-
-func rollback(t *testing.T, ctx context.Context, transaction pgx.Tx) {
-	t.Helper()
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), mocks.TestTimeout)
-	defer cancel()
-	if err := transaction.Rollback(cleanup); !errors.Is(err, pgx.ErrTxClosed) {
-		check(t, err)
-	}
-}
-
-func (fixture outboxFixture) requireWorkerPool(t *testing.T) {
-	t.Helper()
-	if fixture.pool.Config().MaxConns != mocks.Contenders {
-		t.Fatal("wrong pool size")
-	}
-}
-
-func (fixture outboxFixture) claimConcurrently(t *testing.T, claim func(context.Context) claimResult) ([]claimResult, time.Time, time.Time) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(fixture.ctx, mocks.TestTimeout)
-	var workers sync.WaitGroup
-	t.Cleanup(func() { cancel(); workers.Wait() })
-	ready := make(chan struct{}, mocks.Contenders)
-	start := make(chan struct{})
-	results := make(chan claimResult, mocks.Contenders)
-	for range mocks.Contenders {
-		workers.Go(func() {
-			ready <- struct{}{}
-			select {
-			case <-start:
-			case <-ctx.Done():
-			}
-			results <- claim(ctx)
-		})
-	}
-	for range mocks.Contenders {
-		select {
-		case <-ready:
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
-	before := fixture.clock(t)
-	close(start)
-	var batch []claimResult
-	for range mocks.Contenders {
-		select {
-		case result := <-results:
-			batch = append(batch, result)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
-	workers.Wait()
-	after := fixture.clock(t)
-	return batch, before, after
-}
-
-func wantBatch(t *testing.T, batch []claimResult, rows []mailRow, before, after time.Time) {
-	t.Helper()
-	pending := map[int64]int{}
-	for i, row := range rows {
-		pending[row.ID] = i
-	}
-	for _, result := range batch {
-		if !result.found {
-			wantEmptyClaim(t, result, nil)
-			continue
-		}
-		messageID := result.claim.Message.ID
-		i, ok := pending[messageID]
-		if !ok {
-			t.Fatal("duplicate or unknown claim")
-		}
-		delete(pending, messageID)
-		rows[i] = wantClaim(t, result, rows[i], before, after)
-	}
-	if len(pending) != 0 {
-		t.Fatal("missing claim")
-	}
-}
-
-func canceled(ctx context.Context) context.Context {
-	child, cancel := context.WithCancel(ctx)
-	cancel()
-	return child
-}
-
-func (fixture outboxFixture) wantClaimedRow(t *testing.T, result claimResult, row mailRow, before time.Time) mailRow {
-	t.Helper()
-	return wantClaim(t, result, row, before, fixture.clock(t))
-}
-
 func (fixture outboxFixture) seedOlder(t *testing.T) mailRow {
 	t.Helper()
 	row := verificationRow(fixture.now)
@@ -281,18 +200,18 @@ func (fixture outboxFixture) seedOlder(t *testing.T) mailRow {
 func (fixture outboxFixture) lockRow(t *testing.T, selected mailRow) pgx.Tx {
 	t.Helper()
 	transaction, err := fixture.pool.Begin(fixture.ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	t.Cleanup(func() { rollback(t, fixture.ctx, transaction) })
 	var messageID int64
 	err = transaction.QueryRow(fixture.ctx, mocks.LockOutboxRow, selected.ID).Scan(&messageID)
-	check(t, err)
+	testlogs.Must(t, err)
 	if messageID != selected.ID {
 		t.Fatal("wrong locked row")
 	}
 	return transaction
 }
 
-func (fixture outboxFixture) wantRetry(t *testing.T, selected, other mailRow, before time.Time, delay time.Duration) mailRow {
+func (fixture outboxFixture) wantRetry(t *testing.T, selected, other mailRow, before time.Time) {
 	t.Helper()
 	after := fixture.clock(t)
 	rows := postgresstoretest.ReadOutboxRows(t, fixture.pool)
@@ -300,11 +219,10 @@ func (fixture outboxFixture) wantRetry(t *testing.T, selected, other mailRow, be
 		t.Fatal("wrong count")
 	}
 	selected.NextAttemptAt = rows[0].NextAttemptAt
-	if selected.NextAttemptAt.Before(before.Add(delay)) || selected.NextAttemptAt.After(after.Add(delay)) {
+	if selected.NextAttemptAt.Before(before.Add(retryDelay)) || selected.NextAttemptAt.After(after.Add(retryDelay)) {
 		t.Fatal("wrong retry time")
 	}
 	fixture.wantRows(t, selected, other)
-	return selected
 }
 
 func wantUninitialized(t *testing.T, failure error) {
@@ -320,13 +238,13 @@ func (fixture outboxFixture) boundary(t *testing.T) (mailRow, string, pgx.Tx, ti
 	row.NextAttemptAt = fixture.now
 	selected := fixture.seed(t, row)
 	claimQuery, err := os.ReadFile(claimPath)
-	check(t, err)
+	testlogs.Must(t, err)
 	transaction, err := fixture.pool.Begin(fixture.ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	t.Cleanup(func() { rollback(t, fixture.ctx, transaction) })
 	var instant time.Time
 	err = transaction.QueryRow(fixture.ctx, mocks.SetOutboxBoundary, selected.ID).Scan(&instant)
-	check(t, err)
+	testlogs.Must(t, err)
 	return selected, string(claimQuery), transaction, instant
 }
 
@@ -336,7 +254,7 @@ func (fixture outboxFixture) wantBoundary(t *testing.T, transaction pgx.Tx, clai
 		t.Fatal("wrong boundary claim")
 	}
 	err := transaction.Commit(fixture.ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	selected.ExpiresAt = instant
 	selected.AttemptCount = 1
 	selected.NextAttemptAt = instant.Add(leaseDuration + retryDelay)

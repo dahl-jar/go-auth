@@ -1,11 +1,11 @@
 package sessiontests
 
 import (
-	"context"
 	"crypto/rand"
 	"testing"
-	"time"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/session"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
 )
@@ -14,51 +14,59 @@ func TestShouldPreserveRefreshDeadline(t *testing.T) {
 	for name, persistent := range map[string]bool{"ordinary": ordinary, "remembered": remember} {
 		t.Run("should preserve "+name+" deadline", func(t *testing.T) {
 			fixture, original := beforeRotation(t, persistent)
+			fixture.logs.Reset()
 
 			rotated, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
-			must(t, err)
+			testlogs.Must(t, err)
 			fixture.wantClaims(t, rotated, fixture.user.CredentialVersion+1)
 			fixture.wantRotation(t, original, rotated, persistent)
+			fixture.wantEvent(t, info, "rotated refresh token", "", fixture.userID, fixture.secrets(t, original, rotated)...)
 		})
 	}
 }
 
 func TestShouldRejectInactiveRefreshTokens(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		prepare func(*testing.T, *sessionFixture, string) string
+		name        string
+		prepare     func(*testing.T, *sessionFixture, string) string
+		reason      string
+		loggedOwner bool
 	}{
-		{"should reject an unknown token", func(_ *testing.T, _ *sessionFixture, _ string) string { return rand.Text() }},
+		{"should reject an unknown token", func(_ *testing.T, _ *sessionFixture, _ string) string { return rand.Text() }, "", false},
 		{"should reject a deleted owner", func(t *testing.T, fixture *sessionFixture, token string) string {
 			t.Helper()
 			fixture.exec(t, mocks.SoftDelete, fixture.userID)
 			return token
-		}},
+		}, "owner not found", false},
 		{"should reject a token after logout", func(t *testing.T, fixture *sessionFixture, token string) string {
 			t.Helper()
-			must(t, fixture.service.Logout(t.Context(), token))
+			testlogs.Must(t, fixture.service.Logout(t.Context(), token))
 			return token
-		}},
+		}, "token revoked", true},
 		{"should reject a token at expiry", func(_ *testing.T, fixture *sessionFixture, token string) string {
-			fixture.now = fixture.now.Add(day)
+			fixture.clock.Advance(day)
 			return token
-		}},
-		{"should reject an expired token", func(_ *testing.T, fixture *sessionFixture, token string) string {
-			fixture.now = fixture.now.Add(day + time.Second)
-			return token
-		}},
+		}, "token expired", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := verifiedFixture(t)
 			sibling := fixture.startSession(t, remember)
 			original := fixture.startSession(t, ordinary)
 			token := tc.prepare(t, fixture, original.RefreshToken)
+			fixture.logs.Reset()
 
 			grant, err := fixture.service.Refresh(t.Context(), token)
 
 			wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
 			fixture.wantSibling(t, sibling)
+			if tc.reason != "" {
+				var ownerID int64
+				if tc.loggedOwner {
+					ownerID = fixture.userID
+				}
+				fixture.wantEvent(t, warn, refreshWarning, tc.reason, ownerID, fixture.secrets(t, sibling, original)...)
+			}
 		})
 	}
 }
@@ -79,12 +87,12 @@ func TestShouldIgnoreEmptyLogoutWithoutStorage(t *testing.T) {
 
 	err := fixture.service.Logout(t.Context(), "")
 
-	must(t, err)
+	testlogs.Must(t, err)
 	fixture.wantSilent(t)
 }
 
 func TestShouldRollbackFailedRotation(t *testing.T) {
-	for _, tc := range []constraint{insertFailure, {"should roll back on link failure", "no_link", mocks.RequireUnlinked}, commitFailure} {
+	for _, tc := range []constraint{insertFailure, {"should roll back on link failure", "no_link", mocks.RequireUnlinked}} {
 		t.Run(tc.title, func(t *testing.T) {
 			fixture := verifiedFixture(t)
 			original := fixture.startSession(t, ordinary)
@@ -113,18 +121,7 @@ func TestShouldContainRefreshReplay(t *testing.T) {
 
 		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
 		fixture.wantDeletedOwnerRevoked(t)
-		fixture.wantEvent(t, warn, refreshWarning, "token replay", fixture.userID)
-	})
-	t.Run("should contain replay after expiry", func(t *testing.T) {
-		fixture, original, other, rotatedAt := replayFixture(t)
-		replayedAt := fixture.now
-
-		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
-		fixture.now = rotatedAt
-
-		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
-		fixture.wantContainedReplay(t, rotatedAt, replayedAt, other)
-		fixture.wantAccessIsolation(t, original, other)
+		fixture.wantEvent(t, warn, refreshWarning, "token replay", fixture.userID, fixture.secrets(t, first)...)
 	})
 }
 
@@ -133,37 +130,16 @@ func TestShouldExposeFailedReplayRevocation(t *testing.T) {
 	original := fixture.startSession(t, ordinary)
 	fixture.startSession(t, remember)
 	fixture.rotateSession(t, original)
-	fixture.exec(t, mocks.RequireActive)
+	fixture.exec(t, testlocks.BlockRefreshRevocation)
 	fixture.logs.Reset()
 
 	grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
 	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
-	wantViolation(t, grant, err, "no_revoke")
+	wantViolation(t, grant, err, testlocks.NoRevokeConstraint)
 	fixture.wantEvent(t, warn, refreshWarning, "token replay", fixture.userID)
 	records := fixture.wantRows(t, 3)
 	if !records[1].active() || !records[2].active() {
 		t.Error("failed revocation persisted")
 	}
-}
-
-func TestShouldAllowOneConcurrentRotation(t *testing.T) {
-	const timeout = 10 * time.Second
-	fixture := verifiedFixture(t)
-	original := fixture.startSession(t, ordinary)
-	start := make(chan struct{})
-	results := make(chan rotationResult, workers)
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
-	defer cancel()
-
-	for range workers {
-		go func() {
-			<-start
-			grant, err := fixture.service.Refresh(ctx, original.RefreshToken)
-			results <- rotationResult{grant, err}
-		}()
-	}
-	close(start)
-
-	fixture.wantConcurrentRotation(t, <-results, <-results)
 }

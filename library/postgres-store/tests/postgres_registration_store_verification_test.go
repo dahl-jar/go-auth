@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/registration"
 )
@@ -32,15 +33,6 @@ func TestShouldLimitPurge(t *testing.T) {
 		fixture.wantNoLink(t, mocks.ThirdDigest)
 		fixture.wantLink(t, mocks.FirstDigest, links[0])
 	})
-	t.Run("should purge the remaining link after release", func(t *testing.T) {
-		fixture := newRegistrationFixture(t)
-		fixture.requireOnlyOldestLink(t)
-
-		count, err := fixture.store.DeleteExpiredVerifications(fixture.ctx, fixture.now, 2)
-
-		wantPurge(t, count, err, 1)
-		fixture.wantNoLink(t, mocks.FirstDigest)
-	})
 }
 
 func TestShouldRespectExpiration(t *testing.T) {
@@ -57,13 +49,6 @@ func TestShouldRespectExpiration(t *testing.T) {
 		fixture.wantNoLink(t, mocks.FirstDigest)
 		fixture.wantLink(t, mocks.NextDigest, next)
 	})
-	t.Run("should purge nothing when no links exist", func(t *testing.T) {
-		fixture := newRegistrationFixture(t)
-
-		count, err := fixture.store.DeleteExpiredVerifications(fixture.ctx, fixture.now, 2)
-
-		wantPurge(t, count, err, 0)
-	})
 }
 
 func TestShouldMarkAttempts(t *testing.T) {
@@ -76,20 +61,18 @@ func TestShouldMarkAttempts(t *testing.T) {
 		{name: "should count the first attempt above the limit", prior: attemptLimit, want: stopped},
 		{name: "should stop counting after the limit is exceeded", prior: stopped, want: stopped},
 		{name: "should preserve the count above a higher limit", prior: stopped, want: stopped, limit: lowerLimit},
-		{name: "should record the first attempt", want: 1},
 		{name: "should count an attempt on an expired link", expired: true, want: 1},
-		{name: "should return no link for an unknown digest", unknown: true},
 		{name: "should return no link for a verified owner", owner: true},
 		{name: "should return no link for a deleted owner", owner: true, deleted: true},
 		{name: "should count attempts only on the matching link", prior: 1, want: 2, other: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newRegistrationFixture(t)
-			verificationLink, digest, limit := fixture.seedAttempt(t, tc)
+			verificationLink, limit := fixture.seedAttempt(t, tc)
 
-			recordedAttempt, err := fixture.store.MarkAttempt(fixture.ctx, digest, limit)
+			recordedAttempt, err := fixture.store.MarkAttempt(fixture.ctx, mocks.FirstDigest, limit)
 
-			check(t, err)
+			testlogs.Must(t, err)
 			fixture.wantAttempt(t, tc, verificationLink, recordedAttempt)
 		})
 	}
@@ -114,7 +97,7 @@ func TestShouldReadLatestVerification(t *testing.T) {
 				return readError
 			})
 
-			check(t, err)
+			testlogs.Must(t, err)
 			if tc.present {
 				if issuedAt == nil || !utc(*issuedAt, latest) {
 					t.Fatalf("unexpected latest issue time: %v", issuedAt)

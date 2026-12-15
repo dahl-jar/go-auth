@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
@@ -40,16 +42,9 @@ func newSessionFixture(t *testing.T) sessionFixture {
 	t.Helper()
 	pool := postgresstoretest.NewPool(t)
 	_, err := pool.Exec(t.Context(), mocks.Offset)
-	check(t, err)
+	testlogs.Must(t, err)
 	user := newUser()
 	return sessionFixture{pool, postgresstore.New(pool), postgresstoretest.InsertUser(t, pool, user), user}
-}
-
-func check(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
 }
 
 func tokenFor(userID int64) session.NewRefreshToken {
@@ -60,7 +55,7 @@ func addToken(t *testing.T, pool *pgxpool.Pool, token session.NewRefreshToken) i
 	t.Helper()
 
 	var tokenID int64
-	check(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&tokenID))
+	testlogs.Must(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&tokenID))
 	return tokenID
 }
 
@@ -79,28 +74,30 @@ func (fixture sessionFixture) seed(t *testing.T, userID int64) tokenRecord {
 
 func (fixture sessionFixture) wantRows(t *testing.T, want ...tokenRecord) {
 	t.Helper()
-	rows, err := fixture.pool.Query(t.Context(), mocks.ReadTokens)
-	check(t, err)
-	defer rows.Close()
-	var position int
-	for rows.Next() {
-		var token tokenRecord
-		check(t, rows.Scan(&token.tokenID, &token.TokenHash, &token.UserID, &token.IssuedAt, &token.ExpiresAt, &token.Persistent, &token.revoked, &token.link))
-		if position >= len(want) || !token.matches(want[position]) {
-			t.Errorf("unexpected token row %d at position %d", token.tokenID, position)
+	rows := testrows.ReadRefreshTokens(t, t.Context(), fixture.pool)
+	for position, row := range rows {
+		if position >= len(want) {
+			t.Errorf("unexpected token row %d at position %d", row.ID, position)
+			continue
 		}
-		position++
+		expected := want[position]
+		wantRow := testrows.RefreshTokenRow{
+			ID:         expected.tokenID,
+			UserID:     expected.UserID,
+			TokenHash:  expected.TokenHash,
+			IssuedAt:   expected.IssuedAt,
+			ExpiresAt:  expected.ExpiresAt,
+			Persistent: expected.Persistent,
+			RevokedAt:  expected.revoked,
+			ReplacedBy: expected.link,
+		}
+		if !testrows.EqualRefreshTokenRow(row, wantRow) {
+			t.Errorf("unexpected token row %d at position %d", row.ID, position)
+		}
 	}
-	check(t, rows.Err())
-	if position != len(want) {
-		t.Errorf("got %d rows, want %d", position, len(want))
+	if len(rows) != len(want) {
+		t.Errorf("got %d rows, want %d", len(rows), len(want))
 	}
-}
-
-func (token tokenRecord) matches(expected tokenRecord) bool {
-	return token.tokenID == expected.tokenID && token.UserID == expected.UserID && token.TokenHash == expected.TokenHash &&
-		token.Persistent == expected.Persistent && token.IssuedAt.Equal(expected.IssuedAt) && token.ExpiresAt.Equal(expected.ExpiresAt) &&
-		sameTime(token.revoked, expected.revoked) && same(token.link, expected.link)
 }
 
 func sameTime(actual, expected *time.Time) bool {
@@ -109,16 +106,6 @@ func sameTime(actual, expected *time.Time) bool {
 
 func same[T comparable](actual, expected *T) bool {
 	return actual == expected || actual != nil && expected != nil && *actual == *expected
-}
-
-func probe(ctx context.Context, pool *pgxpool.Pool, query string, rowID int64) error {
-	var found int64
-	return pool.QueryRow(ctx, query, rowID).Scan(&found)
-}
-
-func hasCode(err error, code string) bool {
-	postgresError, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && postgresError.Code == code
 }
 
 func (fixture sessionFixture) bounded(t *testing.T) context.Context {
@@ -145,8 +132,8 @@ type lookupResult struct {
 
 func wantMatchingLookups(t *testing.T, result lookupResult) {
 	t.Helper()
-	check(t, result.errorFromStore)
-	if !hasCode(result.probeError, mocks.LockUnavailable) {
+	testlogs.Must(t, result.errorFromStore)
+	if !testlocks.HasCode(result.probeError, mocks.LockUnavailable) {
 		t.Error("user row unlocked")
 	}
 	if result.locked != result.unlocked {
@@ -188,10 +175,7 @@ func wantMissingUser(t *testing.T, err error) {
 
 func (fixture sessionFixture) wantPasswordHash(t *testing.T, passwordHash string) {
 	t.Helper()
-	ctx := t.Context()
-	var storedHash string
-	var version int
-	check(t, fixture.pool.QueryRow(ctx, mocks.ReadUser, fixture.userID).Scan(&storedHash, &version))
+	storedHash, version := testrows.ReadUserPassword(t, t.Context(), fixture.pool, fixture.userID)
 	if storedHash != passwordHash || version != mocks.Version {
 		t.Error("hash or version incorrect")
 	}
@@ -215,7 +199,7 @@ func (fixture sessionFixture) requireRevokedToken(t *testing.T, token tokenRecor
 
 func wantRevocation(t *testing.T, changed bool, err error) {
 	t.Helper()
-	check(t, err)
+	testlogs.Must(t, err)
 	if !changed {
 		t.Error("token was not revoked")
 	}
@@ -223,7 +207,7 @@ func wantRevocation(t *testing.T, changed bool, err error) {
 
 func wantNoRevocation(t *testing.T, changed bool, err error) {
 	t.Helper()
-	check(t, err)
+	testlogs.Must(t, err)
 	if changed {
 		t.Error("token was revoked")
 	}
@@ -233,9 +217,9 @@ func (fixture sessionFixture) successor(t *testing.T, prior *tokenRecord, when t
 	t.Helper()
 	next := tokenRecord{NewRefreshToken: prior.NewRefreshToken}
 	next.TokenHash, next.IssuedAt = rand.Text(), when
-	result := rotateRefreshToken(t.Context(), fixture.store, prior.TokenHash, next.TokenHash, when)
-	check(t, result.err)
-	next.tokenID = result.insertedID
+	insertedID, err := rotateRefreshToken(t.Context(), fixture.store, prior.TokenHash, next.TokenHash, when)
+	testlogs.Must(t, err)
+	next.tokenID = insertedID
 	prior.revoked, prior.link = &when, &next.tokenID
 	return next
 }
@@ -245,7 +229,7 @@ func (fixture sessionFixture) crossOwnerChain(t *testing.T) (tokenRecord, tokenR
 	first := fixture.seed(t, fixture.userID)
 	other := fixture.seed(t, postgresstoretest.InsertUser(t, fixture.pool, newUser()))
 	ctx := t.Context()
-	check(t, fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
+	testlogs.Must(t, fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
 		return transaction.MarkRefreshTokenRotated(ctx, first.tokenID, other.tokenID, rotationTime)
 	}))
 	first.revoked, first.link = &rotationTime, &other.tokenID
@@ -268,30 +252,11 @@ func (fixture sessionFixture) group(t *testing.T) (tokenRecord, tokenRecord, tok
 func (fixture sessionFixture) wantVersions(t *testing.T, otherID int64) {
 	t.Helper()
 	owner, err := fixture.store.CredentialVersion(t.Context(), fixture.userID)
-	check(t, err)
+	testlogs.Must(t, err)
 	other, err := fixture.store.CredentialVersion(t.Context(), otherID)
-	check(t, err)
+	testlogs.Must(t, err)
 	if owner != mocks.Version+1 || other != mocks.Version {
 		t.Errorf("versions = %d, %d, want %d, %d", owner, other, mocks.Version+1, mocks.Version)
-	}
-}
-
-func observe(ctx context.Context, holder pgx.Tx, done <-chan struct{}) error {
-	for {
-		select {
-		case <-done:
-			return errors.New("revocation finished before release")
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		var blocked bool
-		if err := holder.QueryRow(ctx, mocks.Waiting).Scan(&blocked); err != nil {
-			return err
-		}
-		if blocked {
-			return nil
-		}
 	}
 }
 
@@ -301,8 +266,8 @@ type rotationResult struct {
 	err        error
 }
 
-func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, successor string, rotationTime time.Time) rotationResult {
-	var result rotationResult
+func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, successor string, rotationTime time.Time) (int64, error) {
+	var insertedID int64
 	err := store.InTransaction(ctx, func(transaction session.Tx) error {
 		owner, _, _, err := transaction.LockUserByRefreshTokenHash(ctx, tokenHash)
 		if err != nil {
@@ -312,23 +277,16 @@ func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, suc
 		if err != nil {
 			return err
 		}
-		if token.UserID != owner {
-			return errors.New("owner mismatch")
-		}
-		if token.RevokedAt != nil || token.ReplacedBy != nil {
-			result.replacedBy = token.ReplacedBy
-			return nil
-		}
-		result.insertedID, err = transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: owner, TokenHash: successor, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent})
+		insertedID, err = transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: owner, TokenHash: successor, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent})
 		if err != nil {
 			return err
 		}
-		return transaction.MarkRefreshTokenRotated(ctx, token.ID, result.insertedID, rotationTime)
+		return transaction.MarkRefreshTokenRotated(ctx, token.ID, insertedID, rotationTime)
 	})
 	if err != nil {
-		return rotationResult{err: err}
+		return 0, err
 	}
-	return result
+	return insertedID, nil
 }
 
 type rotationAttempt struct {
@@ -356,8 +314,8 @@ func rotateConcurrently(rotate func(string) rotationResult) (rotationAttempt, ro
 
 func (fixture sessionFixture) wantSingleRotation(t *testing.T, token tokenRecord, winner, loser rotationAttempt) (tokenRecord, tokenRecord) {
 	t.Helper()
-	check(t, winner.err)
-	check(t, loser.err)
+	testlogs.Must(t, winner.err)
+	testlogs.Must(t, loser.err)
 	if winner.insertedID == 0 {
 		winner, loser = loser, winner
 	}
@@ -374,9 +332,9 @@ func (fixture sessionFixture) wantSingleRotation(t *testing.T, token tokenRecord
 func (fixture sessionFixture) holdOwner(t *testing.T, ctx context.Context) (pgx.Tx, int64) {
 	t.Helper()
 	holder, err := fixture.pool.Begin(ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	t.Cleanup(func() { rollback(t, ctx, holder) })
 	var userID int64
-	check(t, holder.QueryRow(ctx, mocks.HoldUser, fixture.userID).Scan(&userID))
+	testlogs.Must(t, holder.QueryRow(ctx, mocks.HoldUser, fixture.userID).Scan(&userID))
 	return holder, userID
 }

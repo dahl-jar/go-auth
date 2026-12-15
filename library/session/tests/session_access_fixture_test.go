@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/session"
 )
 
@@ -22,7 +22,7 @@ func wantInvalidAccess(t *testing.T, userID int64, err error, expected string) {
 
 func wantOwner(t *testing.T, userID int64, err error, expected int64) {
 	t.Helper()
-	must(t, err)
+	testlogs.Must(t, err)
 	if userID != expected {
 		t.Errorf("user = %d, want %d", userID, expected)
 	}
@@ -37,7 +37,7 @@ func (fixture *sessionFixture) requireLiveAccess(t *testing.T, token string) {
 func (fixture *sessionFixture) wantAccessIsolation(t *testing.T, owner, other session.Grant) {
 	t.Helper()
 	userID, err := fixture.service.CheckAccessToken(t.Context(), owner.AccessToken)
-	wantInvalidAccess(t, userID, err, accesstoken.ErrInvalid.Error()+changed)
+	wantInvalidAccess(t, userID, err, accesstoken.ErrInvalid.Error()+": credential version mismatch")
 	otherID, err := fixture.service.CheckAccessToken(t.Context(), other.AccessToken)
 	wantOwner(t, otherID, err, other.UserID)
 }
@@ -59,39 +59,22 @@ func (fixture *sessionFixture) wantSelectedLogout(t *testing.T, loggedOutAt time
 	}
 }
 
-func rotatedSessions(t *testing.T) (*sessionFixture, session.Grant, session.Grant) {
-	t.Helper()
-	fixture := verifiedFixture(t)
-	original := fixture.startSession(t, ordinary)
-	successor := fixture.rotateSession(t, original)
-	fixture.startSession(t, remember)
-	fixture.logs.Reset()
-	return fixture, original, successor
-}
-
-func (fixture *sessionFixture) wantSuccessorRevoked(t *testing.T) {
-	t.Helper()
-	records := fixture.wantRows(t, 3)
-	if !records[1].revokedAt(fixture.now) || !records[2].active() {
-		t.Error("logout missed successor or revoked another session")
-	}
-}
-
 func beforeRevokeAll(t *testing.T) (*sessionFixture, session.Grant, session.Grant, time.Time) {
 	t.Helper()
 	fixture, prior := twoSessions(t)
 	fixture.startSession(t, remember)
 	other := fixture.other(t)
-	loggedOutAt := fixture.now
-	must(t, fixture.service.Logout(t.Context(), prior.RefreshToken))
-	fixture.now = fixture.now.Add(time.Minute)
+	loggedOutAt := fixture.clock.Now()
+	testlogs.Must(t, fixture.service.Logout(t.Context(), prior.RefreshToken))
+	fixture.clock.Advance(time.Minute)
 	return fixture, prior, other, loggedOutAt
 }
 
 func (fixture *sessionFixture) wantOwnerRevoked(t *testing.T, loggedOutAt time.Time, other session.Grant) {
 	t.Helper()
 	records := fixture.wantRows(t, 4)
-	if !records[0].revokedAt(loggedOutAt) || !records[1].revokedAt(fixture.now) || !records[2].revokedAt(fixture.now) || !records[3].active() || records[3].owner != other.UserID {
+	now := fixture.clock.Now()
+	if !records[0].revokedAt(loggedOutAt) || !records[1].revokedAt(now) || !records[2].revokedAt(now) || !records[3].active() || records[3].UserID != other.UserID {
 		t.Error("incorrect bulk revocation")
 	}
 }
@@ -121,8 +104,7 @@ func wantCancelled(t *testing.T, err error) {
 func wantUndefinedColumn(t *testing.T, grant session.Grant, err error) {
 	t.Helper()
 	const undefinedColumn = "42703"
-	postgresError, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || postgresError.Code != undefinedColumn || grant != (session.Grant{}) {
+	if !testlocks.HasCode(err, undefinedColumn) || grant != (session.Grant{}) {
 		t.Errorf("user lookup error = %v, want undefined column and no grant", err)
 	}
 }
@@ -130,10 +112,10 @@ func wantUndefinedColumn(t *testing.T, grant session.Grant, err error) {
 func afterLogout(t *testing.T) (*sessionFixture, string, time.Time) {
 	t.Helper()
 	fixture, original := twoSessions(t)
-	must(t, fixture.service.Logout(t.Context(), original.RefreshToken))
+	testlogs.Must(t, fixture.service.Logout(t.Context(), original.RefreshToken))
 	fixture.logs.Reset()
-	loggedOutAt := fixture.now
-	fixture.now = fixture.now.Add(time.Minute)
+	loggedOutAt := fixture.clock.Now()
+	fixture.clock.Advance(time.Minute)
 	return fixture, original.RefreshToken, loggedOutAt
 }
 

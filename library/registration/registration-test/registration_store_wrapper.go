@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/registration"
 	"github.com/dahl-jar/go-auth/library/registration/signup"
@@ -12,13 +13,13 @@ import (
 
 type (
 	Store struct {
-		transactions                                              signup.Store
-		real                                                      verification.Store
-		Limit                                                     int
-		CheckedUsername                                           bool
-		Done                                                      chan struct{}
-		Steps, Tokens                                             []string
-		Before, After, BeforeTransaction, BeforePurge, AfterPurge func(context.Context) error
+		transactions                     signup.Store
+		real                             verification.Store
+		Limit                            int
+		CheckedUsername                  bool
+		Done                             chan struct{}
+		Steps, Tokens                    []string
+		Before, After, BeforeTransaction func(context.Context) error
 	}
 	tx struct {
 		real  registration.Tx
@@ -44,7 +45,7 @@ func (store *Store) UsernameTaken(ctx context.Context, username string) (bool, e
 }
 
 func (store *Store) InTransaction(ctx context.Context, work func(registration.Tx) error) error {
-	if err := store.pause(ctx, store.BeforeTransaction); err != nil {
+	if err := testlocks.Pause(ctx, store.BeforeTransaction); err != nil {
 		return err
 	}
 	err := store.transactions.InTransaction(ctx, func(inner registration.Tx) error { return work(&tx{real: inner, gates: store}) })
@@ -57,36 +58,22 @@ func (store *Store) InTransaction(ctx context.Context, work func(registration.Tx
 	return err
 }
 
-func (store *Store) pause(ctx context.Context, hook func(context.Context) error) error {
-	if hook == nil {
-		return nil
-	}
-	return hook(ctx)
-}
-
 func (store *Store) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
 	store.Limit = limit
-	if err := store.pause(ctx, store.BeforePurge); err != nil {
-		return 0, err
-	}
-	deletedCount, err := store.real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
-	if err != nil {
-		return 0, err
-	}
-	return deletedCount, store.pause(ctx, store.AfterPurge)
+	return store.real.DeleteExpiredVerifications(ctx, expiredBefore, limit)
 }
 
 func (transaction *tx) LockEmail(ctx context.Context, email string) (*registration.StoredUser, error) {
 	store := transaction.gates
 	store.Steps = append(store.Steps, EmailStep)
-	if err := store.pause(ctx, store.Before); err != nil {
+	if err := testlocks.Pause(ctx, store.Before); err != nil {
 		return nil, err
 	}
 	user, err := transaction.real.LockEmail(ctx, email)
 	if err != nil {
 		return nil, err
 	}
-	return user, store.pause(ctx, store.After)
+	return user, testlocks.Pause(ctx, store.After)
 }
 
 func (transaction *tx) LockVerification(ctx context.Context, digest string) (*registration.StoredVerification, error) {

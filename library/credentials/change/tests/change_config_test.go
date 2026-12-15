@@ -10,6 +10,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/credentials"
 	"github.com/dahl-jar/go-auth/library/credentials/change"
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
@@ -20,7 +21,7 @@ func TestShouldHideSecrets(t *testing.T) {
 	fixture := credentialstest.NewFixture(t)
 	fixture.Seed(t)
 	fixture.Change.NoticeLifetime = noticeLifetime
-	logger := slog.New(slog.NewJSONHandler(&fixture.Logs, nil))
+	logger := testlogs.NewJSONLogger(&fixture.Logs, slog.LevelInfo)
 	fixture.Logs.Reset()
 
 	logger.InfoContext(t.Context(), "credentials", "config", fixture.Change, "input", changeInput(fixture))
@@ -68,9 +69,7 @@ func wantInvalidConfig(t *testing.T, service *change.Service, err error, message
 func TestShouldUseSystemDefaults(t *testing.T) {
 	fixture := credentialstest.NewFixture(t)
 	fixture.Seed(t)
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(fixture.Change.Logger)
+	testlogs.SetDefaultLogger(t, fixture.Change.Logger)
 	fixture.Change.Logger = nil
 	fixture.Change.Now = nil
 	fixture.Logs.Reset()
@@ -99,7 +98,7 @@ func TestShouldRequireInitialization(t *testing.T) {
 
 			err := service.Change(ctx, change.Input{})
 
-			credentialstest.WantError(t, err, credentials.ErrUninitialized)
+			testlogs.WantError(t, err, credentials.ErrUninitialized)
 		})
 	}
 }

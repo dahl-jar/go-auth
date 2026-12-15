@@ -10,6 +10,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/credentials"
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
 	"github.com/dahl-jar/go-auth/library/credentials/reset"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 )
 
@@ -34,11 +35,6 @@ type setting struct {
 	name string
 	edit func(*reset.Config)
 	want string
-}
-
-func (test setting) apply(config reset.Config) reset.Config {
-	test.edit(&config)
-	return config
 }
 
 func wantConfig(t *testing.T, service *reset.Service, err error, want string) {
@@ -84,7 +80,8 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 		{"should reject short seal key", func(config *reset.Config) { config.TokenSealKeys = [][]byte{config.TokenSealKeys[0][:shortKey]} }, "opaquetoken: seal key requires exactly 32 bytes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			config := test.apply(fixture.Reset)
+			config := fixture.Reset
+			test.edit(&config)
 
 			service, err := reset.NewService(config)
 
@@ -95,9 +92,7 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 
 func TestShouldUseSystemDefaults(t *testing.T) {
 	fixture := seeded(t)
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(fixture.Reset.Logger)
+	testlogs.SetDefaultLogger(t, fixture.Reset.Logger)
 	fixture.Reset.Now = nil
 	fixture.Reset.Logger = nil
 	service := fixture.ResetService(t)
@@ -106,7 +101,7 @@ func TestShouldUseSystemDefaults(t *testing.T) {
 	err := service.Request(t.Context(), credentialstest.OwnerEmail)
 
 	end := time.Now().Truncate(time.Microsecond)
-	credentialstest.WantError(t, err, nil)
+	testlogs.WantError(t, err, nil)
 	fixture.WantLog(t, accepted(queued, fixture.UserID))
 	rows := postgresstoretest.ReadOutboxRows(t, fixture.Pool)
 	if len(rows) != 1 || rows[0].CreatedAt.Before(start) || rows[0].CreatedAt.After(end) {
@@ -124,7 +119,7 @@ func TestShouldRequireInitialization(t *testing.T) {
 		count, purgeError := service.PurgeExpired(ctx)
 
 		for _, err := range []error{requestError, resetError, purgeError} {
-			credentialstest.WantError(t, err, credentials.ErrUninitialized)
+			testlogs.WantError(t, err, credentials.ErrUninitialized)
 		}
 		if count != 0 {
 			t.Errorf("purged %d tokens, want zero", count)

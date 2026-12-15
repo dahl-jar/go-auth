@@ -2,12 +2,11 @@ package changetests
 
 import (
 	"context"
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/password"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
@@ -59,7 +58,7 @@ func TestShouldPreserveUnexpectedErrors(t *testing.T) {
 func storedRows(t *testing.T, ctx context.Context, fixture *credentialstest.Fixture) []string {
 	t.Helper()
 	result := []string{}
-	for _, query := range []string{credentialstest.ReadUsers, credentialstest.ReadLinks, credentialstest.ReadSessions} {
+	for _, query := range []string{testrows.ReadUsersQuery, testrows.ReadResetTokensQuery, testrows.ReadRefreshTokensQuery} {
 		rows, err := fixture.Pool.Query(ctx, query)
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +79,8 @@ func storedRows(t *testing.T, ctx context.Context, fixture *credentialstest.Fixt
 func TestShouldRollBackReplacement(t *testing.T) {
 	const uniqueViolation = "23505"
 	fixture, _ := prepareChange(t)
-	postgresstoretest.InsertOutboxRow(t, fixture.Pool, postgresstoretest.OutboxRow{Kind: outbox.KindPasswordChanged, Recipient: credentialstest.OwnerEmail, CreatedAt: fixture.Now, NextAttemptAt: fixture.Now, ExpiresAt: fixture.Now.Add(noticeLifetime)})
+	now := fixture.Clock.Now()
+	postgresstoretest.InsertOutboxRow(t, fixture.Pool, postgresstoretest.OutboxRow{Kind: outbox.KindPasswordChanged, Recipient: credentialstest.OwnerEmail, CreatedAt: now, NextAttemptAt: now, ExpiresAt: now.Add(noticeLifetime)})
 	if _, err := fixture.Pool.Exec(t.Context(), credentialstest.RejectCommit); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestShouldRollBackReplacement(t *testing.T) {
 
 	err := service.Change(t.Context(), changeInput(fixture))
 
-	if failure, ok := errors.AsType[*pgconn.PgError](err); !ok || failure.Code != uniqueViolation {
+	if !testlocks.HasCode(err, uniqueViolation) {
 		t.Errorf("commit error = %v, want SQLSTATE %s", err, uniqueViolation)
 	}
 	fixture.WantLog(t)

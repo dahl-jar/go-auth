@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
@@ -21,22 +22,22 @@ const (
 func catalog(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), mocks.SchemaCatalog)
-	check(t, err)
+	testlogs.Must(t, err)
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
 		var item string
-		check(t, rows.Scan(&item))
+		testlogs.Must(t, rows.Scan(&item))
 		items = append(items, item)
 	}
-	check(t, rows.Err())
+	testlogs.Must(t, rows.Err())
 	return items
 }
 
 func upgrades(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(upgradesDir)
-	check(t, err)
+	testlogs.Must(t, err)
 	var scripts []string
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".sql" {
@@ -52,7 +53,7 @@ func upgrades(t *testing.T) []string {
 func scriptText(t *testing.T, name string) string {
 	t.Helper()
 	script, err := os.ReadFile(filepath.Join(upgradesDir, name))
-	check(t, err)
+	testlogs.Must(t, err)
 	return string(script)
 }
 
@@ -61,7 +62,7 @@ func emailExists(t *testing.T, pool *pgxpool.Pool, email string) bool {
 	var found bool
 	row := pool.QueryRow(t.Context(), mocks.HasRegistrationUser, email)
 	err := row.Scan(&found)
-	check(t, err)
+	testlogs.Must(t, err)
 	return found
 }
 
@@ -89,7 +90,7 @@ func baselinePool(t *testing.T, user postgresstoretest.User) (*pgxpool.Pool, []s
 	}
 	base := scriptText(t, baseline)
 	_, err := pool.Exec(t.Context(), base)
-	check(t, err)
+	testlogs.Must(t, err)
 	postgresstoretest.InsertUser(t, pool, user)
 	return pool, want
 }
@@ -103,7 +104,7 @@ func collisionPool(t *testing.T, scripts []string, user postgresstoretest.User) 
 		}
 		script := scriptText(t, name)
 		_, err := pool.Exec(t.Context(), script)
-		check(t, err)
+		testlogs.Must(t, err)
 	}
 	postgresstoretest.InsertUser(t, pool, user)
 	postgresstoretest.InsertUser(t, pool, postgresstoretest.User{Username: mocks.OtherUser, Email: mocks.RegistrationEmail, PasswordHash: mocks.FirstHash})

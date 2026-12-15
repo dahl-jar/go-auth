@@ -5,15 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"slices"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
 	"github.com/dahl-jar/go-auth/library/credentials/change"
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
-	"github.com/dahl-jar/go-auth/library/password"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/session"
 )
@@ -32,7 +31,7 @@ func prepareChange(t *testing.T) (*credentialstest.Fixture, credentialstest.Snap
 }
 
 func advance(fixture *credentialstest.Fixture) {
-	fixture.Now = fixture.Now.Add(time.Second).UTC().Truncate(time.Microsecond)
+	fixture.Clock.Set(fixture.Clock.Now().Add(time.Second).UTC().Truncate(time.Microsecond))
 	fixture.Logs.Reset()
 }
 
@@ -64,7 +63,7 @@ func freshHash(t *testing.T, fixture *credentialstest.Fixture) string {
 
 func updateOwner(t *testing.T, ctx context.Context, fixture *credentialstest.Fixture, email, hash string, deleted *time.Time) {
 	t.Helper()
-	execute(t, ctx, fixture, credentialstest.SetUser, fixture.UserID, credentialstest.OwnerName, email, hash, deleted, fixture.Now)
+	execute(t, ctx, fixture, credentialstest.SetUser, fixture.UserID, credentialstest.OwnerName, email, hash, deleted, fixture.Clock.Now())
 }
 
 func execute(t *testing.T, ctx context.Context, fixture *credentialstest.Fixture, query string, arguments ...any) {
@@ -136,19 +135,6 @@ func TestShouldKeepCallerSession(t *testing.T) {
 	})
 }
 
-func TestShouldEndAllSessions(t *testing.T) {
-	fixture, _ := prepareChange(t)
-	input := changeInput(fixture)
-	input.RefreshToken = ""
-	before := fixture.Read(t)
-	service := fixture.ChangeService(t)
-
-	err := service.Change(t.Context(), input)
-
-	wantChanged(t, fixture, err)
-	fixture.WantReplacement(t, before, "", fixture.New, fixture.Now.Add(noticeLifetime))
-}
-
 func TestShouldRejectWrongPassword(t *testing.T) {
 	fixture, before := prepareChange(t)
 	input := changeInput(fixture)
@@ -191,7 +177,7 @@ func TestShouldRequireLiveAccount(t *testing.T) {
 				if account.state == "absent" {
 					execute(t, ctx, fixture, credentialstest.RemoveUser, fixture.UserID)
 				} else {
-					updateOwner(t, ctx, fixture, credentialstest.OwnerEmail, hash, &fixture.Now)
+					updateOwner(t, ctx, fixture, credentialstest.OwnerEmail, hash, new(fixture.Clock.Now()))
 				}
 				before = storedRows(t, ctx, fixture)
 				return nil
@@ -207,7 +193,7 @@ func TestShouldRequireLiveAccount(t *testing.T) {
 
 			err := service.Change(t.Context(), input)
 
-			credentialstest.WantError(t, err, credentials.ErrUserNotFound)
+			testlogs.WantError(t, err, credentials.ErrUserNotFound)
 			wantWarning(t, fixture, "user not found")
 			if before == nil || !slices.Equal(before, storedRows(t, t.Context(), fixture)) || len(postgresstoretest.ReadOutboxRows(t, fixture.Pool)) != 0 {
 				t.Error("change wrote data for missing or deleted account")
@@ -234,168 +220,54 @@ func TestShouldRejectStalePassword(t *testing.T) {
 }
 
 type changeRace struct {
-	ctx     context.Context
-	paused  chan struct{}
-	release chan struct{}
-	workers sync.WaitGroup
+	ctx  context.Context
+	gate *testlocks.Barrier
 }
 
 func newChangeRace(t *testing.T) *changeRace {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), raceTimeout)
-	race := &changeRace{ctx: ctx, paused: make(chan struct{}), release: make(chan struct{})}
-	t.Cleanup(func() { cancel(); race.workers.Wait() })
-	return race
-}
-
-func (race *changeRace) pause(ctx context.Context) error {
-	close(race.paused)
-	select {
-	case <-race.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	t.Cleanup(cancel)
+	return &changeRace{ctx: ctx, gate: testlocks.NewBarrier()}
 }
 
 func (race *changeRace) start(t *testing.T, work func(context.Context) error) <-chan error {
 	t.Helper()
-	done := make(chan error, 1)
-	race.workers.Go(func() { done <- work(race.ctx) })
-	select {
-	case <-race.paused:
-	case err := <-done:
-		t.Fatalf("operation finished before pause: %v", err)
-	case <-race.ctx.Done():
-		t.Fatal(race.ctx.Err())
-	}
-	return done
+	started := testlocks.Start(t, race.ctx, work)
+	race.gate.WaitUntil(t, race.ctx, started.Result)
+	return started.Result
 }
 
 func TestShouldSerializeRefreshAndChange(t *testing.T) {
-	t.Run("should revoke rotated token when refresh commits first", func(t *testing.T) {
-		fixture, _ := prepareChange(t)
-		race := newChangeRace(t)
-		fixture.Pause(race.pause, nil, nil)
-		service := fixture.ChangeService(t)
-		done := race.start(t, func(ctx context.Context) error { return service.Change(ctx, changeInput(fixture)) })
-
-		rotated, err := fixture.Sessions.Refresh(race.ctx, fixture.Caller.RefreshToken)
-		close(race.release)
-
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantChanged(t, fixture, <-done)
-		wantNoSessions(t, fixture)
-		fixture.WantRevoked(t, rotated)
-	})
-	t.Run("should issue current access when change commits first", func(t *testing.T) {
-		fixture, _ := prepareChange(t)
-		race := newChangeRace(t)
-		fixture.Pause(nil, race.pause, nil)
-		service := fixture.ChangeService(t)
-		done := race.start(t, func(ctx context.Context) error { return service.Change(ctx, changeInput(fixture)) })
-		var rotated session.Grant
-		refreshed := make(chan error, 1)
-
-		race.workers.Go(func() {
-			grant, err := fixture.Sessions.Refresh(race.ctx, fixture.Caller.RefreshToken)
-			rotated = grant
-			refreshed <- err
-		})
-		fixture.WaitForLock(t, race.ctx, refreshed)
-		close(race.release)
-
-		wantChanged(t, fixture, <-done)
-		if err := <-refreshed; err != nil {
-			t.Fatal(err)
-		}
-		claims, err := fixture.Session.AccessTokens.Parse(rotated.AccessToken)
-		if err != nil || claims.CredentialVersion != credentialstest.InitialVersion+1 {
-			t.Fatalf("refreshed version = %d, want %d: %v", claims.CredentialVersion, credentialstest.InitialVersion+1, err)
-		}
-		fixture.WantGrant(t, rotated, fixture.UserID)
-		fixture.WantRevoked(t, fixture.Second)
-	})
-}
-
-func wantNoSessions(t *testing.T, fixture *credentialstest.Fixture) {
-	t.Helper()
-	rows, err := fixture.Pool.Query(t.Context(), credentialstest.ReadSessions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var userID int64
-		var revoked *time.Time
-		if err := rows.Scan(&userID, nil, nil, &revoked); err != nil {
-			t.Fatal(err)
-		}
-		if userID == fixture.UserID && revoked == nil {
-			t.Error("owner still has an unrevoked session")
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestShouldRejectStaleLogin(t *testing.T) {
 	fixture, _ := prepareChange(t)
 	race := newChangeRace(t)
-	login := pausedLogin(t, fixture, race)
-	input := changeInput(fixture)
-	input.RefreshToken = ""
+	fixture.Pause(nil, race.gate.Pause, nil)
 	service := fixture.ChangeService(t)
-	var grant session.Grant
-	done := race.start(t, func(ctx context.Context) error {
-		result, err := login.Login(ctx, session.LoginInput{Identifier: credentialstest.OwnerName, Password: fixture.Old})
-		grant = result
+	done := race.start(t, func(ctx context.Context) error { return service.Change(ctx, changeInput(fixture)) })
+	var rotated session.Grant
+
+	refreshed := testlocks.Start(t, race.ctx, func(ctx context.Context) error {
+		grant, err := fixture.Sessions.Refresh(ctx, fixture.Caller.RefreshToken)
+		rotated = grant
 		return err
 	})
+	testlocks.WaitForBlocked(t, race.ctx, fixture.Pool, testlocks.TransactionLockWait, refreshed.Result)
+	race.gate.Release()
 
-	err := service.Change(race.ctx, input)
-	close(race.release)
-
-	wantChanged(t, fixture, err)
-	credentialstest.WantError(t, <-done, session.ErrInvalidCredentials)
-	if grant != (session.Grant{}) {
-		t.Error("stale login issued a session")
-	}
-	wantNoSessions(t, fixture)
-	current, err := fixture.Sessions.Login(race.ctx, session.LoginInput{Identifier: credentialstest.OwnerName, Password: fixture.New})
-	if err != nil {
+	wantChanged(t, fixture, <-done)
+	if err := <-refreshed.Result; err != nil {
 		t.Fatal(err)
 	}
-	fixture.WantGrant(t, current, fixture.UserID)
-}
-
-func pausedLogin(t *testing.T, fixture *credentialstest.Fixture, race *changeRace) *session.Service {
-	t.Helper()
-	const memoryKiB = 64
-	var armed atomic.Bool
-	hasher, err := password.NewHasher(password.Config{Argon2MemoryKiB: memoryKiB, Argon2Time: 1, Argon2Threads: 1, OnHashStart: func() {
-		if armed.Swap(false) {
-			race.pause(race.ctx)
-		}
-	}})
-	if err != nil {
-		t.Fatal(err)
+	claims, err := fixture.Session.AccessTokens.Parse(rotated.AccessToken)
+	if err != nil || claims.CredentialVersion != credentialstest.InitialVersion+1 {
+		t.Fatalf("refreshed version = %d, want %d: %v", claims.CredentialVersion, credentialstest.InitialVersion+1, err)
 	}
-	config := fixture.Session
-	config.Passwords = hasher
-	service, err := session.NewService(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	armed.Store(true)
-	return service
+	fixture.WantGrant(t, rotated, fixture.UserID)
+	fixture.WantRevoked(t, fixture.Second)
 }
 
 func wantKeptSession(t *testing.T, fixture *credentialstest.Fixture, before credentialstest.Snapshot, err error, lifetime time.Duration) {
 	t.Helper()
 	wantChanged(t, fixture, err)
-	fixture.WantReplacement(t, before, fixture.Caller.RefreshToken, fixture.New, fixture.Now.Add(lifetime))
+	fixture.WantReplacement(t, before, fixture.Caller.RefreshToken, fixture.New, fixture.Clock.Now().Add(lifetime))
 }

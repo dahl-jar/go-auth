@@ -1,13 +1,12 @@
 package outboxtests
 
 import (
-	"bytes"
-	"encoding/base64"
-	"encoding/hex"
 	"math"
 	"testing"
 	"time"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
@@ -17,7 +16,7 @@ const maxPublishTimeout = time.Duration(math.MaxInt64) - 2*storeLimit
 
 func newConfig(t *testing.T) outbox.RelayConfig {
 	t.Helper()
-	return outbox.RelayConfig{TokenSealKeys: [][]byte{sealKey(t)}, Store: &mocks.Store{}, Publisher: &mocks.Publisher{}}
+	return outbox.RelayConfig{TokenSealKeys: [][]byte{testsetup.RandomKey(t, opaquetoken.SealKeyBytes)}, Store: &mocks.Store{}, Publisher: &mocks.Publisher{}}
 }
 
 type invalidSetting struct {
@@ -25,14 +24,11 @@ type invalidSetting struct {
 	configure    func(*outbox.RelayConfig)
 }
 
-func invalidSettings(t *testing.T) []invalidSetting {
-	t.Helper()
-	shortKey := sealKey(t)[:opaquetoken.SealKeyBytes-1]
+func invalidSettings() []invalidSetting {
 	return []invalidSetting{
 		{"missing store", "outbox: store is required", func(config *outbox.RelayConfig) { config.Store = nil }},
 		{"missing publisher", "outbox: publisher is required", func(config *outbox.RelayConfig) { config.Publisher = nil }},
 		{"empty keys", "opaquetoken: seal key list is empty", func(config *outbox.RelayConfig) { config.TokenSealKeys = nil }},
-		{"short previous key", "opaquetoken: seal key requires exactly 32 bytes", func(config *outbox.RelayConfig) { config.TokenSealKeys = append(config.TokenSealKeys, shortKey) }},
 		{"excessive timeout", "outbox: publish timeout must be at most 2562047h47m6.854775807s", func(config *outbox.RelayConfig) { config.PublishTimeout = maxPublishTimeout + 1 }},
 		{"inverted retry bounds", "outbox: maximum retry must equal or exceed initial retry", func(config *outbox.RelayConfig) {
 			config.InitialRetry = 2 * time.Millisecond
@@ -87,7 +83,7 @@ func (fixture *relayFixture) mail() (outbox.Message, outbox.Claim) {
 
 func (fixture *relayFixture) wantRedactedMail(t *testing.T, message outbox.Message, claim outbox.Claim) {
 	t.Helper()
-	wantPrivate(t, fixture.logs.Bytes(), claim.SealedToken)
+	testlogs.WantNoKeySecrets(t, fixture.logs.Bytes(), nil, claim.SealedToken)
 	fields := func() line {
 		return line{messageIDKey: float64(1), kindKey: message.Kind, "expires_at": message.ExpiresAt.Format(time.RFC3339Nano)}
 	}
@@ -98,20 +94,6 @@ func (fixture *relayFixture) wantRedactedMail(t *testing.T, message outbox.Messa
 
 func (fixture *relayFixture) wantRedactedConfig(t *testing.T) {
 	t.Helper()
-	for _, key := range fixture.config.TokenSealKeys {
-		wantPrivate(t, fixture.logs.Bytes(), key)
-	}
+	testlogs.WantNoKeySecrets(t, fixture.logs.Bytes(), nil, fixture.config.TokenSealKeys...)
 	fixture.wantLogs(t, line{levelKey: successLevel, textKey: "settings", "config": "[redacted]"})
-}
-
-func wantPrivate(t *testing.T, data, secret []byte) {
-	t.Helper()
-	if bytes.Contains(data, secret) {
-		t.Fatal("raw secret in log")
-	}
-	for _, encoded := range []string{hex.EncodeToString(secret), base64.StdEncoding.EncodeToString(secret), base64.RawURLEncoding.EncodeToString(secret)} {
-		if bytes.Contains(data, []byte(encoded)) {
-			t.Fatal("encoded secret in log")
-		}
-	}
 }

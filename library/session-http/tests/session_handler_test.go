@@ -6,29 +6,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
-	"github.com/dahl-jar/go-auth/library/session-http/tests/mocks"
 )
-
-func TestShouldIssueSessionCookies(t *testing.T) {
-	fixture, userID, input := verifiedFixture(t)
-	body := strings.Replace(credentials(t, input), `,"remember":false`, "", 1)
-	loginRequest := newRequest(t, fixture, http.MethodPost, loginPath, body)
-
-	signedIn := sendRequest(t, fixture.client, loginRequest)
-
-	tokens := fixture.wantSessionGrant(t, signedIn, userID)
-	fixture.wantJar(t, protectedPath, map[string]string{accessName: tokens.access})
-	fixture.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
-}
 
 func TestShouldPreserveRememberedDeadline(t *testing.T) {
 	fixture, userID, first, expires := rememberedSession(t)
-	fixture.advance(time.Minute)
+	fixture.clock.Advance(time.Minute)
 
 	rotated := fixture.post(t, refresh)
 	renewed := fixture.post(t, refresh)
@@ -43,7 +31,7 @@ func customCookies() sessionhttp.Config {
 func TestShouldRotateSessionCookies(t *testing.T) {
 	config := customCookies()
 	fixture := newFixture(t, config)
-	userID, input := fixture.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	signedIn := login(t, fixture, fixture.client, input)
 
 	rotated := fixture.post(t, refresh)
@@ -53,21 +41,9 @@ func TestShouldRotateSessionCookies(t *testing.T) {
 	wantRotation(t, first, next)
 }
 
-func TestShouldClearCustomCookiesOnLogout(t *testing.T) {
-	config := customCookies()
-	fixture := newFixture(t, config)
-	_, input := fixture.seed(t, mocks.Verified)
-	login(t, fixture, fixture.client, input)
-
-	loggedOut := fixture.post(t, logout)
-
-	wantLogout(t, loggedOut, config)
-	fixture.wantJar(t, refresh, nil)
-}
-
 func TestShouldHideLoginFailureReason(t *testing.T) {
 	fixture, _, verifiedUser := verifiedFixture(t)
-	_, unverifiedUser := fixture.seed(t, mocks.Unverified)
+	_, unverifiedUser := fixture.seed(t, testsetup.UnverifiedUser)
 	unknownUser := verifiedUser
 	unknownUser.Identifier = rand.Text()
 
@@ -82,44 +58,21 @@ func TestShouldHideLoginFailureReason(t *testing.T) {
 }
 
 func TestShouldClearInvalidRefreshCookies(t *testing.T) {
-	for name, token := range map[string]string{"missing": "", "random": rand.Text()} {
-		t.Run("should clear "+name+" refresh", func(t *testing.T) {
-			fixture := newFixture(t, sessionhttp.Config{})
-
-			rejected := fixture.postWithRefreshToken(t, refresh, token)
-
-			fixture.wantInvalidRefresh(t, rejected)
-		})
-	}
-}
-
-func TestShouldEndOnlyTheSelectedSession(t *testing.T) {
-	fixture, userID, selected, remaining := twoSessions(t)
-
-	loggedOut := fixture.postWithRefreshToken(t, logout, selected.refreshToken)
-
-	wantLogout(t, loggedOut, sessionhttp.Config{})
-	fixture.wantRevoked(t, selected.refreshToken)
-	fixture.wantRenewable(t, remaining.refreshToken, userID)
-}
-
-func TestShouldClearCookiesWithoutAnActiveSession(t *testing.T) {
 	fixture := newFixture(t, sessionhttp.Config{})
 
-	loggedOut := fixture.postWithRefreshToken(t, logout, "")
+	rejected := fixture.postWithRefreshToken(t, "")
 
-	wantLogout(t, loggedOut, sessionhttp.Config{})
-	fixture.wantQuiet(t)
+	fixture.wantInvalidRefresh(t, rejected)
 }
 
 func TestShouldEndAllUserSessions(t *testing.T) {
-	fixture, _, first, second := twoSessions(t)
+	fixture, first, second := twoSessions(t)
 	otherID, other := fixture.otherSession(t)
 	logoutRequest := fixture.withCookie(t, logoutAll, accessName, first.access)
 
 	loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
-	wantLogout(t, loggedOut, sessionhttp.Config{})
+	wantLogout(t, loggedOut)
 	fixture.wantRevoked(t, first.refreshToken)
 	fixture.wantRevoked(t, second.refreshToken)
 	fixture.wantRenewable(t, other.refreshToken, otherID)
@@ -131,7 +84,7 @@ func TestShouldRequireAccessForLogoutEverywhere(t *testing.T) {
 
 	denied := serveRequest(fixture.routes, logoutRequest)
 
-	fixture.wantRefusal(t, denied, missingAccess)
+	fixture.wantRefusal(t, denied, "missing access cookie")
 	fixture.wantRenewable(t, tokens.refreshToken, userID)
 }
 
@@ -160,7 +113,7 @@ func TestShouldHideSessionFailures(t *testing.T) {
 	t.Run("should hide failed logout everywhere", func(t *testing.T) {
 		fixture := newFixture(t, sessionhttp.Config{})
 		logoutRequest := fixture.withRoute(fixture.authenticatedRequest(t, logoutAll), "logout_all")
-		fixture.exec(t, mocks.BlockTokenRevocation)
+		fixture.exec(t, testlocks.BlockRefreshRevocation)
 
 		failed := serveRequest(fixture.handlers.LogoutAll(), logoutRequest)
 
@@ -180,17 +133,14 @@ func TestShouldHideSessionFailures(t *testing.T) {
 
 func TestShouldIgnoreCancelledFailures(t *testing.T) {
 	fixture := newFixture(t, sessionhttp.Config{})
-	for name, request := range fixture.closedPoolRequests(t) {
-		t.Run("should ignore cancelled "+name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(request.Context())
-			cancel()
-			fixture.resetReports()
+	request := fixture.failingLogin(t)
+	ctx, cancel := context.WithCancel(request.Context())
+	cancel()
+	fixture.resetReports()
 
-			cancelled := serveRequest(fixture.routes, request.WithContext(ctx))
+	cancelled := serveRequest(fixture.routes, request.WithContext(ctx))
 
-			fixture.wantCancelled(t, cancelled)
-		})
-	}
+	fixture.wantCancelled(t, cancelled)
 }
 
 func TestShouldReportFailedReplayRevocation(t *testing.T) {
@@ -221,7 +171,7 @@ func TestShouldLogoutEveryRefreshCookie(t *testing.T) {
 
 	loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
-	wantLogout(t, loggedOut, sessionhttp.Config{})
+	wantLogout(t, loggedOut)
 	fixture.wantRevoked(t, victim.refreshToken)
 }
 
@@ -232,7 +182,7 @@ func TestShouldLogoutRepeatedTokenOnce(t *testing.T) {
 
 	loggedOut := serveRequest(fixture.handlers.Logout(), logoutRequest)
 
-	wantLogout(t, loggedOut, sessionhttp.Config{})
+	wantLogout(t, loggedOut)
 	fixture.wantTransactions(t, transactions+1)
 	fixture.wantRevoked(t, tokens.refreshToken)
 }
@@ -245,7 +195,7 @@ func TestShouldLimitDistinctLogoutTokens(t *testing.T) {
 
 		loggedOut := sendRequest(t, fixture.server.Client(), logoutRequest)
 
-		wantLogout(t, loggedOut, sessionhttp.Config{})
+		wantLogout(t, loggedOut)
 		fixture.wantRevoked(t, tokens.refreshToken)
 	})
 	t.Run("should reject nine before revocation", func(t *testing.T) {

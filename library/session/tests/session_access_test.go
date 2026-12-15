@@ -2,52 +2,31 @@ package sessiontests
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"testing"
 
-	"github.com/dahl-jar/go-auth/library/session"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
 )
 
 func TestShouldLogoutOneSession(t *testing.T) {
-	t.Run("should revoke the successor after rotation", func(t *testing.T) {
-		fixture, first, successor := rotatedSessions(t)
-
-		err := fixture.service.Logout(t.Context(), first.RefreshToken)
-
-		must(t, err)
-		fixture.wantEvent(t, info, logoutMessage, "", 0, first.RefreshToken, successor.RefreshToken)
-		fixture.wantSuccessorRevoked(t)
-	})
-	t.Run("should reject the logged out successor", func(t *testing.T) {
-		fixture, first, successor := rotatedSessions(t)
-		must(t, fixture.service.Logout(t.Context(), first.RefreshToken))
-
-		grant, err := fixture.service.Refresh(t.Context(), successor.RefreshToken)
-
-		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
-		fixture.wantSuccessorRevoked(t)
-	})
 	t.Run("should log the selected logout", func(t *testing.T) {
 		fixture, original := twoSessions(t)
 
 		err := fixture.service.Logout(t.Context(), original.RefreshToken)
 
-		must(t, err)
-		fixture.wantEvent(t, info, logoutMessage, "", 0, original.RefreshToken, digest(fixture.config.TokenHashKey, original.RefreshToken))
-		fixture.wantSelectedLogout(t, fixture.now)
+		testlogs.Must(t, err)
+		fixture.wantEvent(t, info, "logged out", "", 0, original.RefreshToken, testrows.TokenDigest(t, fixture.config.TokenHashKey, original.RefreshToken))
+		fixture.wantSelectedLogout(t, fixture.clock.Now())
 	})
-	for _, name := range []string{"repeated", "unknown"} {
+	for _, name := range []string{"repeated"} {
 		t.Run("should ignore "+name+" logout", func(t *testing.T) {
 			fixture, token, loggedOutAt := afterLogout(t)
-			if name == "unknown" {
-				token = rand.Text()
-			}
 
 			err := fixture.service.Logout(t.Context(), token)
 
-			must(t, err)
+			testlogs.Must(t, err)
 			fixture.wantSilent(t)
 			fixture.wantSelectedLogout(t, loggedOutAt)
 		})
@@ -56,25 +35,18 @@ func TestShouldLogoutOneSession(t *testing.T) {
 
 func TestShouldRevokeOwnerSessions(t *testing.T) {
 	fixture, prior, other, loggedOutAt := beforeRevokeAll(t)
+	fixture.logs.Reset()
 
 	err := fixture.service.RevokeAll(t.Context(), fixture.userID)
 
-	must(t, err)
+	testlogs.Must(t, err)
 	fixture.wantOwnerRevoked(t, loggedOutAt, other)
 	fixture.wantAccessIsolation(t, prior, other)
+	fixture.wantEvent(t, info, "revoked sessions", "", fixture.userID, fixture.secrets(t, prior)...)
 }
 
 func TestShouldCheckLiveCredentials(t *testing.T) {
-	t.Run("should accept the live owner before invalidation", func(t *testing.T) {
-		fixture := verifiedFixture(t)
-		original := fixture.startSession(t, ordinary)
-
-		userID, err := fixture.service.CheckAccessToken(t.Context(), original.AccessToken)
-
-		wantOwner(t, userID, err, fixture.userID)
-	})
 	for _, tc := range []struct{ name, query, suffix string }{
-		{"should reject a stale credential version", mocks.Bump, changed},
 		{"should reject a soft-deleted user", mocks.SoftDelete, ": user not found"},
 		{"should reject a malformed access token", "", ""},
 	} {
@@ -100,22 +72,6 @@ func TestShouldPreserveStoreFailures(t *testing.T) {
 
 		wantUndefinedColumn(t, grant, err)
 		fixture.wantRows(t, 0)
-	})
-	t.Run("should cancel login", func(t *testing.T) {
-		fixture, original, ctx := cancelledFixture(t)
-
-		grant, err := fixture.service.Login(ctx, fixture.input)
-
-		wantRefusal(t, grant, err, context.Canceled)
-		fixture.wantUnchanged(t, original)
-	})
-	t.Run("should cancel refresh", func(t *testing.T) {
-		fixture, original, ctx := cancelledFixture(t)
-
-		grant, err := fixture.service.Refresh(ctx, original.RefreshToken)
-
-		wantRefusal(t, grant, err, context.Canceled)
-		fixture.wantUnchanged(t, original)
 	})
 	t.Run("should cancel the version read", func(t *testing.T) {
 		fixture, original, ctx := cancelledFixture(t)

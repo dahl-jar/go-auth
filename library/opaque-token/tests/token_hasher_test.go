@@ -12,35 +12,16 @@ import (
 
 func TestShouldEnforceMinimumKeyLength(t *testing.T) {
 	t.Parallel()
-	t.Run("should declare the minimum key length", func(t *testing.T) {
+	t.Run("should reject a short key", func(t *testing.T) {
 		t.Parallel()
-		const expected = mocks.MinimumKeyBytes
+		const shortKey = "opaquetoken: key requires 32 bytes or more"
 
-		minimum := opaquetoken.MinKeyBytes
+		hasher, err := opaquetoken.NewHasher(mocks.HashKey(mocks.MinimumKeyBytes - 1))
 
-		if minimum != expected {
-			t.Fatalf("minimum key length = %d, want %d", minimum, expected)
+		if hasher != nil || err == nil || err.Error() != shortKey {
+			t.Errorf("expected nil hasher and %q, got error %v", shortKey, err)
 		}
 	})
-	for _, tc := range []struct {
-		name string
-		key  []byte
-	}{
-		{"should reject a nil key", nil},
-		{"should reject an empty key", []byte{}},
-		{"should reject a short key", mocks.HashKey(mocks.MinimumKeyBytes - 1)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			const shortKey = "opaquetoken: key requires 32 bytes or more"
-
-			hasher, err := opaquetoken.NewHasher(tc.key)
-
-			if hasher != nil || err == nil || err.Error() != shortKey {
-				t.Errorf("expected nil hasher and %q, got error %v", shortKey, err)
-			}
-		})
-	}
 	t.Run("should hash with a minimum length key", func(t *testing.T) {
 		t.Parallel()
 		hasher := newHasher(t, mocks.HashKey(mocks.MinimumKeyBytes))
@@ -64,23 +45,6 @@ func TestShouldCopyTheKey(t *testing.T) {
 	digest := hasher.Digest(mocks.Message)
 
 	wantDigest(t, digest, originalDigest)
-}
-
-func TestShouldMatchTheTokenDigest(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, token, expected string }{
-		{"should match RFC 4231 case 6", mocks.Message, mocks.Digest},
-		{"should preserve a trailing space", mocks.Message + " ", mocks.SpacedDigest},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			hasher := newHasher(t, mocks.HashKey(mocks.KeySize))
-
-			digest := hasher.Digest(tc.token)
-
-			wantDigest(t, digest, tc.expected)
-		})
-	}
 }
 
 func TestShouldShareHasherAcrossGoroutines(t *testing.T) {

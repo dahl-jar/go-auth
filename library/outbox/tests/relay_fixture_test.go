@@ -3,17 +3,17 @@ package outboxtests
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
@@ -46,7 +46,6 @@ const (
 const (
 	levelKey     = "level"
 	textKey      = "msg"
-	reasonKey    = "reason"
 	messageIDKey = "message_id"
 	kindKey      = "kind"
 	attemptKey   = "attempt"
@@ -76,24 +75,6 @@ type (
 	}
 )
 
-func sealKey(t *testing.T) []byte {
-	t.Helper()
-	key := make([]byte, opaquetoken.SealKeyBytes)
-	if _, err := rand.Read(key); err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
-
-func newSealer(t *testing.T, keys [][]byte) *opaquetoken.Sealer {
-	t.Helper()
-	sealer, err := opaquetoken.NewSealer(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sealer
-}
-
 func newFixture(t *testing.T) *relayFixture {
 	t.Helper()
 	fixture := &relayFixture{pool: postgresstoretest.NewPool(t)}
@@ -103,9 +84,9 @@ func newFixture(t *testing.T) *relayFixture {
 	t.Cleanup(fixture.cancel)
 	fixture.done = make(chan struct{})
 	fixture.store = &mocks.Store{Base: postgresstore.NewOutboxStore(fixture.pool), FaultError: mocks.ErrFault}
-	keys := [][]byte{sealKey(t)}
-	fixture.sealer = newSealer(t, keys)
-	fixture.config = outbox.RelayConfig{TokenSealKeys: keys, Store: fixture.store, Publisher: &fixture.publisher, Jitter: func(duration time.Duration) time.Duration { return duration }, Logger: slog.New(slog.NewJSONHandler(&fixture.logs, nil))}
+	keys := [][]byte{testsetup.RandomKey(t, opaquetoken.SealKeyBytes)}
+	fixture.sealer = testsetup.NewTokenSealer(t, keys...)
+	fixture.config = outbox.RelayConfig{TokenSealKeys: keys, Store: fixture.store, Publisher: &fixture.publisher, Jitter: func(duration time.Duration) time.Duration { return duration }, Logger: testlogs.NewJSONLogger(&fixture.logs, slog.LevelInfo)}
 	return fixture
 }
 
@@ -165,18 +146,18 @@ func (fixture *relayFixture) start(t *testing.T, run func(context.Context) error
 
 func (fixture *relayFixture) wantStopped(t *testing.T) {
 	t.Helper()
-	fixture.wantResult(t, handshake, context.Canceled)
+	fixture.wantResult(t, handshake)
 }
 
-func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration, want error) {
+func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration) {
 	t.Helper()
 	select {
 	case <-fixture.done:
 	case <-time.After(limit):
 		t.Fatal("relay did not stop")
 	}
-	if !errors.Is(fixture.result, want) {
-		t.Fatalf("relay returned %v, want %v", fixture.result, want)
+	if !errors.Is(fixture.result, context.Canceled) {
+		t.Fatalf("relay returned %v, want %v", fixture.result, context.Canceled)
 	}
 	fixture.after = fixture.clock(t)
 	if fixture.stopPhase != "" && len(fixture.phase(fixture.stopPhase)) != fixture.stopCount {
@@ -186,10 +167,14 @@ func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration, want 
 		if !strings.HasSuffix(event.Phase, ".enter") {
 			continue
 		}
-		if !event.HasDeadline || event.Deadline.Sub(event.At) > storeLimit || event.ContextError != nil || !event.At.Before(event.Deadline) {
+		if !hasValidDeadline(event) {
 			t.Fatalf("invalid context at %s", event.Phase)
 		}
 	}
+}
+
+func hasValidDeadline(event mocks.Event) bool {
+	return event.HasDeadline && event.Deadline.Sub(event.At) <= storeLimit && event.ContextError == nil && event.At.Before(event.Deadline)
 }
 
 func await(t *testing.T, signal, done <-chan struct{}) {
@@ -239,7 +224,7 @@ func noticeLine(messageRow row, text string) line {
 
 func warning(messageRow row, text string) line {
 	entry := operationWarning(messageRow, "message delivery failed")
-	entry[reasonKey] = text
+	entry["reason"] = text
 	return entry
 }
 
@@ -255,25 +240,10 @@ func operationWarning(messageRow row, text string) line {
 
 func (fixture *relayFixture) wantLogs(t *testing.T, want ...line) {
 	t.Helper()
-	for _, sensitive := range []string{"private", mocks.Recipient, mocks.OtherRecipient, mocks.Token, mocks.ErrFault.Error()} {
-		if strings.Contains(fixture.logs.String(), sensitive) {
-			t.Fatal("unsafe log")
-		}
-	}
-	decoder := json.NewDecoder(&fixture.logs)
-	for i, expected := range want {
-		var got line
-		if err := decoder.Decode(&got); err != nil {
-			t.Fatalf("missing log %d: %v", i, err)
-		}
-		delete(got, "time")
-		if !reflect.DeepEqual(got, expected) {
-			t.Fatalf("log %d: %v, want %v", i, got, expected)
-		}
-	}
-	if decoder.More() {
-		t.Fatal("extra log")
-	}
+	defer fixture.logs.Reset()
+	logs := fixture.logs.Bytes()
+	testlogs.WantNoSecrets(t, logs, nil, "private", mocks.Recipient, mocks.Token, mocks.ErrFault.Error())
+	testlogs.WantLines(t, logs, testlogs.InOrder, want...)
 }
 
 func newMessage(messageRow row) outbox.Message {
@@ -310,23 +280,13 @@ func (fixture *relayFixture) wantRows(t *testing.T, count int) []row {
 	return stored
 }
 
-func wantSeal(t *testing.T, got, want row) {
-	t.Helper()
-	if (got.SealedToken == nil) != (want.SealedToken == nil) {
-		t.Fatal("wrong token presence")
-	}
-	if !bytes.Equal(got.SealedToken, want.SealedToken) {
-		t.Fatal("stored ciphertext changed")
-	}
-}
-
 func wantRow(t *testing.T, got, want row, lower, upper time.Time) {
 	t.Helper()
 	if got.NextAttemptAt.Before(lower) || got.NextAttemptAt.After(upper) {
 		t.Fatalf("due %v outside %v to %v", got.NextAttemptAt, lower, upper)
 	}
-	wantSeal(t, got, want)
-	if got.ID != want.ID || got.Kind != want.Kind || got.Recipient != want.Recipient || !got.CreatedAt.Equal(want.CreatedAt) || !got.ExpiresAt.Equal(want.ExpiresAt) || got.AttemptCount != want.AttemptCount {
+	want.NextAttemptAt = got.NextAttemptAt
+	if !testrows.EqualOutboxRow(got, want) {
 		t.Fatal("wrong stored message")
 	}
 }

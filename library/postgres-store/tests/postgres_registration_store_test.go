@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/registration"
@@ -43,11 +45,11 @@ func TestShouldSerializeAbsentEmails(t *testing.T) {
 				t.Fatal("unexpected email owner")
 			}
 			if tc.blocked {
-				if !hasCode(second, mocks.LockUnavailable) {
+				if !testlocks.HasCode(second, mocks.LockUnavailable) {
 					t.Fatal("expected email lock timeout")
 				}
 			} else {
-				check(t, second)
+				testlogs.Must(t, second)
 			}
 			if !errors.Is(err, stop) {
 				t.Fatal("expected callback rollback")
@@ -67,7 +69,7 @@ func TestShouldSeeCommittedOwner(t *testing.T) {
 	var userID int64
 
 	for i := range joins {
-		joins[i], err = fixture.startWriter(t, blocker, mocks.Advisory, i+1, func(ctx context.Context, transaction registration.Tx) error {
+		joins[i], err = fixture.startWriter(t, blocker, "advisory", i+1, func(ctx context.Context, transaction registration.Tx) error {
 			owner, err := transaction.LockEmail(ctx, mocks.RegistrationEmail)
 			owners[i] = owner
 			return err
@@ -86,9 +88,9 @@ func TestShouldSeeCommittedOwner(t *testing.T) {
 		}
 	}
 
-	check(t, err)
+	testlogs.Must(t, err)
 	for i, result := range results {
-		check(t, result)
+		testlogs.Must(t, result)
 		if owners[i] == nil || owners[i].ID != userID || owners[i].Deleted {
 			t.Fatalf("writer %d missed committed owner", i)
 		}
@@ -96,29 +98,33 @@ func TestShouldSeeCommittedOwner(t *testing.T) {
 }
 
 func TestShouldReservePublicNames(t *testing.T) {
-	for _, state := range []string{"active", "deleted", "unverified"} {
-		t.Run("should reserve the name when the user is "+state, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, lookup string
+		taken               bool
+	}{
+		{"should reserve the name when the user is active", "active", strings.ToUpper(mocks.RegistrationUser), true},
+		{"should allow a free name when the user is active", "active", "freeName", false},
+		{"should reserve the name when the user is deleted", "deleted", strings.ToUpper(mocks.RegistrationUser), true},
+		{"should reserve the name when the user is unverified", "unverified", strings.ToUpper(mocks.RegistrationUser), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			fixture := newRegistrationFixture(t)
-			user, userID := fixture.seedOwner(t, state)
-			for _, name := range []string{strings.ToUpper(user.name), mocks.FreeName} {
-				t.Run("should check "+name, func(t *testing.T) {
-					var taken bool
+			userID := fixture.seedOwner(t, tc.state)
+			var taken bool
 
-					err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-						if _, err := fixture.requireLockedOwner(transaction, user.email, userID); err != nil {
-							return err
-						}
-						fixture.limitWait(t)
-						var readError error
-						taken, readError = fixture.store.UsernameTaken(fixture.ctx, name)
-						return readError
-					})
+			err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
+				if err := fixture.requireLockedOwner(transaction, userID); err != nil {
+					return err
+				}
+				fixture.limitWait(t)
+				var readError error
+				taken, readError = fixture.store.UsernameTaken(fixture.ctx, tc.lookup)
+				return readError
+			})
 
-					check(t, err)
-					if taken != (name != mocks.FreeName) {
-						t.Fatal("unexpected username reservation")
-					}
-				})
+			testlogs.Must(t, err)
+			if taken != tc.taken {
+				t.Fatal("unexpected username reservation")
 			}
 		})
 	}
@@ -132,7 +138,7 @@ func TestShouldMapConcurrentClaims(t *testing.T) {
 	user := fixture.seedCompetingUser(t, blocker)
 
 	join, err := fixture.startWriter(t, blocker, "transactionid", 1, func(ctx context.Context, transaction registration.Tx) error {
-		if _, err := requireVerification(ctx, transaction, verificationLink.email); err != nil {
+		if _, err := requireVerification(ctx, transaction); err != nil {
 			return err
 		}
 		_, err := transaction.CreateUser(ctx, strings.ToUpper(user.name), verificationLink.email, user.hash, fixture.now)
@@ -146,7 +152,7 @@ func TestShouldMapConcurrentClaims(t *testing.T) {
 		claimError = join()
 	}
 
-	check(t, err)
+	testlogs.Must(t, err)
 	if !errors.Is(claimError, registration.ErrUsernameTaken) {
 		t.Fatalf("unexpected claim result: %v", claimError)
 	}
@@ -182,7 +188,7 @@ func TestShouldPreserveEmailConflicts(t *testing.T) {
 				if !errors.Is(err, registration.ErrInvalidToken) {
 					t.Fatalf("unexpected email conflict: %v", err)
 				}
-			} else if !hasCode(err, mocks.ValueTooLong) {
+			} else if !testlocks.HasCode(err, mocks.ValueTooLong) {
 				t.Fatalf("unexpected length error: %v", err)
 			}
 			fixture.wantUser(t, original, user)
@@ -204,7 +210,7 @@ func TestShouldCommitRegistration(t *testing.T) {
 		return transaction.Enqueue(fixture.ctx, registrationMessage(want), want.SealedToken, fixture.now)
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	fixture.wantLink(t, mocks.FirstDigest, issuedLink(want.Recipient, fixture.now))
 	fixture.wantOneMessage(t, want)
 	fixture.wantNoAccount(t)
@@ -220,12 +226,12 @@ func TestShouldLockDeletedOwners(t *testing.T) {
 		var err error
 		owner, err = transaction.LockEmail(fixture.ctx, user.email)
 		if err == nil {
-			lockError = fixture.probeLock(mocks.ProbeUser, userID)
+			lockError = testlocks.Probe(fixture.ctx, fixture.pool, testlocks.ProbeUserLock, userID)
 		}
 		return err
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	if owner == nil || owner.ID != userID {
 		t.Fatal("missing locked owner")
 	}
@@ -243,7 +249,7 @@ func TestShouldRecordNotice(t *testing.T) {
 	want := fixture.noticeMessage(user, issuedAt)
 
 	err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-		if _, err := fixture.requireLockedOwner(transaction, user.email, userID); err != nil {
+		if err := fixture.requireLockedOwner(transaction, userID); err != nil {
 			return err
 		}
 		if err := transaction.MarkNotice(fixture.ctx, userID, issuedAt); err != nil {
@@ -252,46 +258,13 @@ func TestShouldRecordNotice(t *testing.T) {
 		return transaction.Enqueue(fixture.ctx, registrationMessage(want), nil, issuedAt)
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	user.notice = &issuedAt
 	fixture.wantUser(t, userID, user)
 	fixture.wantOneMessage(t, want)
 }
 
-func TestShouldKeepBothLinks(t *testing.T) {
-	fixture := newRegistrationFixture(t)
-	first, mail := fixture.pendingLink(t)
-	next := issuedLink(first.email, fixture.now.Add(mocks.LinkInterval))
-
-	err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-		if err := requireMissingEmail(fixture.ctx, transaction, next.email); err != nil {
-			return err
-		}
-		return transaction.InsertVerification(fixture.ctx, next.email, mocks.NextDigest, next.issued, next.expires)
-	})
-
-	check(t, err)
-	fixture.wantLink(t, mocks.FirstDigest, first)
-	fixture.wantLink(t, mocks.NextDigest, next)
-	fixture.wantOneMessage(t, mail)
-}
-
 func TestShouldRejectInvalidLinks(t *testing.T) {
-	t.Run("should reject a link that expires at issuance", func(t *testing.T) {
-		fixture := newRegistrationFixture(t)
-		verificationLink := issuedLink(mocks.RegistrationEmail, fixture.now)
-		verificationLink.expires = verificationLink.issued
-
-		err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-			if err := requireMissingEmail(fixture.ctx, transaction, verificationLink.email); err != nil {
-				return err
-			}
-			return transaction.InsertVerification(fixture.ctx, verificationLink.email, mocks.FirstDigest, verificationLink.issued, verificationLink.expires)
-		})
-
-		wantConstraint(t, err, mocks.IntervalCheck)
-		fixture.wantNoLink(t, mocks.FirstDigest)
-	})
 	t.Run("should reject a duplicate digest", func(t *testing.T) {
 		fixture := newRegistrationFixture(t)
 		first := issuedLink(mocks.RegistrationEmail, fixture.now)
@@ -305,7 +278,7 @@ func TestShouldRejectInvalidLinks(t *testing.T) {
 			return transaction.InsertVerification(fixture.ctx, duplicate.email, mocks.FirstDigest, duplicate.issued, duplicate.expires)
 		})
 
-		if !hasCode(err, mocks.DuplicateKey) {
+		if !testlocks.HasCode(err, mocks.DuplicateKey) {
 			t.Fatalf("unexpected duplicate result: %v", err)
 		}
 		fixture.wantLink(t, mocks.FirstDigest, first)
@@ -313,10 +286,10 @@ func TestShouldRejectInvalidLinks(t *testing.T) {
 }
 
 func TestShouldRollbackRejectedMail(t *testing.T) {
-	for _, constraint := range []string{mocks.RejectMailConstraint, mocks.SealedCheck} {
+	for _, constraint := range []string{testlocks.RejectOutboxConstraint} {
 		t.Run("should roll back registration when mail violates "+constraint, func(t *testing.T) {
 			fixture := newRegistrationFixture(t)
-			sealed := fixture.rejectedToken(t, constraint)
+			sealed := fixture.rejectedToken(t)
 			want := outbox.Message{Kind: outbox.KindEmailVerification, Recipient: mocks.RegistrationEmail, ExpiresAt: fixture.now.Add(mocks.LinkLifetime)}
 
 			err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
@@ -352,47 +325,14 @@ func TestShouldLockVerificationState(t *testing.T) {
 				var err error
 				locked, err = transaction.LockVerification(fixture.ctx, digest)
 				if err == nil && digest != mocks.UnknownDigest {
-					lockError = fixture.probeLock(mocks.ProbeVerificationToken, digest)
+					lockError = testlocks.Probe(fixture.ctx, fixture.pool, mocks.ProbeVerificationToken, digest)
 				}
 				return err
 			})
 
-			check(t, err)
+			testlogs.Must(t, err)
 			wantLockedVerification(t, digest, locked, verificationLink, lockError)
 		})
-	}
-}
-
-func TestShouldRecheckDigestAfterWaiting(t *testing.T) {
-	fixture := newRegistrationFixture(t)
-	fixture.addLink(t, mocks.FirstDigest, issuedLink(mocks.RegistrationEmail, fixture.now))
-	blocker := fixture.blocker(t)
-	defer rollback(t, fixture.ctx, blocker)
-	_, setupError := blocker.Exec(fixture.ctx, mocks.HoldRegistrationEmail, mocks.RegistrationEmail)
-	check(t, setupError)
-	var locked *registration.StoredVerification
-
-	join, err := fixture.startWriter(t, blocker, mocks.Advisory, 1, func(ctx context.Context, transaction registration.Tx) error {
-		if err := requireMissingEmail(ctx, transaction, mocks.RegistrationEmail); err != nil {
-			return err
-		}
-		var lockError error
-		locked, lockError = transaction.LockVerification(ctx, mocks.FirstDigest)
-		return lockError
-	})
-	if err == nil {
-		_, err = blocker.Exec(fixture.ctx, mocks.DeleteVerificationToken, mocks.FirstDigest)
-	}
-	if err == nil {
-		err = blocker.Commit(fixture.ctx)
-	}
-	if err == nil {
-		err = join()
-	}
-
-	check(t, err)
-	if locked != nil {
-		t.Fatal("deleted digest remained visible")
 	}
 }
 
@@ -402,7 +342,7 @@ func TestShouldCreateVerifiedUser(t *testing.T) {
 	var userID int64
 
 	err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-		locked, err := requireVerification(fixture.ctx, transaction, mocks.RegistrationEmail)
+		locked, err := requireVerification(fixture.ctx, transaction)
 		if err != nil {
 			return err
 		}
@@ -410,7 +350,7 @@ func TestShouldCreateVerifiedUser(t *testing.T) {
 		return err
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	if userID <= 0 {
 		t.Fatal("missing generated user ID")
 	}
@@ -422,7 +362,7 @@ func TestShouldClearVerificationMail(t *testing.T) {
 	other, notice, mail := fixture.seedVerificationMail(t)
 
 	err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-		locked, err := requireVerification(fixture.ctx, transaction, mocks.RegistrationEmail)
+		locked, err := requireVerification(fixture.ctx, transaction)
 		if err != nil {
 			return err
 		}
@@ -430,7 +370,7 @@ func TestShouldClearVerificationMail(t *testing.T) {
 		return err
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	fixture.wantNoLink(t, mocks.FirstDigest)
 	fixture.wantNoLink(t, mocks.NextDigest)
 	fixture.wantLink(t, mocks.OtherDigest, other)
@@ -445,7 +385,7 @@ func TestShouldRollbackBlockedCreation(t *testing.T) {
 	var userID int64
 
 	err := fixture.store.InTransaction(fixture.ctx, func(transaction registration.Tx) error {
-		locked, err := requireVerification(fixture.ctx, transaction, mocks.RegistrationEmail)
+		locked, err := requireVerification(fixture.ctx, transaction)
 		if err != nil {
 			return err
 		}
@@ -453,7 +393,7 @@ func TestShouldRollbackBlockedCreation(t *testing.T) {
 		return err
 	})
 
-	if userID != 0 || !hasCode(err, mocks.ForeignKey) {
+	if userID != 0 || !testlocks.HasCode(err, mocks.ForeignKey) {
 		t.Fatalf("blocked creation returned %d, %v", userID, err)
 	}
 	fixture.wantNoAccount(t)

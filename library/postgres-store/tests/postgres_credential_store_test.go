@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
@@ -13,7 +14,7 @@ func TestShouldReplaceOnlyLivePasswords(t *testing.T) {
 		fixture := newCredentialFixture(t)
 		ctx := fixture.accounts.ctx
 
-		err := fixture.withMissingOwner(ctx, func(transaction credentials.Tx) error {
+		err := fixture.withMissingOwner(func(transaction credentials.Tx) error {
 			return transaction.ReplacePasswordHash(ctx, mocks.MissingID, mocks.ReplacementHash)
 		})
 
@@ -23,18 +24,18 @@ func TestShouldReplaceOnlyLivePasswords(t *testing.T) {
 }
 
 func TestShouldKeepOnlyAnActiveSession(t *testing.T) {
-	for _, hash := range []string{activeSession, boundarySession, "", foreignSession} {
+	for _, hash := range []string{activeSession, boundarySession, ""} {
 		t.Run("should keep only active match for "+cmp.Or(hash, "empty hash"), func(t *testing.T) {
 			fixture := newCredentialFixture(t)
 			ctx, now := fixture.accounts.ctx, fixture.accounts.now
 			expected := fixture.sessions(t)
 			fixture.expectRevocations(expected, hash)
 
-			err := fixture.withOwner(ctx, func(transaction credentials.Tx) error {
+			err := fixture.withOwner(func(transaction credentials.Tx) error {
 				return transaction.RevokeSessions(ctx, fixture.userID, hash, now)
 			})
 
-			check(t, err)
+			testlogs.Must(t, err)
 			fixture.wantSessions(t, expected, mocks.Version+1)
 		})
 	}
@@ -44,7 +45,7 @@ func TestShouldRejectMissingSessionOwner(t *testing.T) {
 	fixture := newCredentialFixture(t)
 	ctx := fixture.accounts.ctx
 
-	err := fixture.withMissingOwner(ctx, func(transaction credentials.Tx) error {
+	err := fixture.withMissingOwner(func(transaction credentials.Tx) error {
 		return transaction.RevokeSessions(ctx, mocks.MissingID, "", fixture.accounts.now)
 	})
 

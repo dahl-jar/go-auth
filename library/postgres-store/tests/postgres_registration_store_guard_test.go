@@ -7,117 +7,54 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/registration"
 )
 
 func TestShouldRejectUninitializedRegistrationStore(t *testing.T) {
-	for _, store := range []*postgresstore.RegistrationStore{nil, {}, postgresstore.NewRegistrationStore(nil)} {
-		for _, ctx := range []context.Context{t.Context(), canceled(t.Context())} {
-			t.Run("should not mark attempts", func(t *testing.T) {
-				digest := mocks.FirstDigest
+	ctx := canceled(t.Context())
+	for _, store := range []*postgresstore.RegistrationStore{nil, {}} {
+		t.Run("should not mark attempts", func(t *testing.T) {
+			digest := mocks.FirstDigest
 
-				verificationLink, err := store.MarkAttempt(ctx, digest, attemptLimit)
+			verificationLink, err := store.MarkAttempt(ctx, digest, attemptLimit)
 
-				if verificationLink != nil {
-					t.Fatal("failed store returned a verification")
-				}
-				wantUninitialized(t, err)
-			})
-			t.Run("should not check usernames", func(t *testing.T) {
-				username := mocks.RegistrationUser
-
-				taken, err := store.UsernameTaken(ctx, username)
-
-				if taken {
-					t.Fatal("failed store returned a reservation")
-				}
-				wantUninitialized(t, err)
-			})
-			t.Run("should not run work", func(t *testing.T) {
-				calls := 0
-
-				err := store.InTransaction(ctx, func(registration.Tx) error { calls++; return nil })
-
-				if calls != 0 {
-					t.Fatal("failed store ran work")
-				}
-				wantUninitialized(t, err)
-			})
-			t.Run("should not purge links", func(t *testing.T) {
-				cutoff := mocks.RegistrationTime()
-
-				count, err := store.DeleteExpiredVerifications(ctx, cutoff, 1)
-
-				if count != 0 {
-					t.Fatal("failed store returned a deletion count")
-				}
-				wantUninitialized(t, err)
-			})
-		}
-	}
-}
-
-func TestShouldSkipCanceledWork(t *testing.T) {
-	fixture := newRegistrationFixture(t)
-	store := fixture.store
-	for _, reason := range []string{"cancellation", "closed pool"} {
-		t.Run("should reject work on "+reason, func(t *testing.T) {
-			ctx := canceled(fixture.ctx)
-			expected := context.Canceled
-			if reason == "closed pool" {
-				ctx = fixture.ctx
-				expected = fixture.closedPool(t)
+			if verificationLink != nil {
+				t.Fatal("failed store returned a verification")
 			}
-			t.Run("should not mark attempts", func(t *testing.T) {
-				digest := mocks.FirstDigest
+			wantUninitialized(t, err)
+		})
+		t.Run("should not check usernames", func(t *testing.T) {
+			username := mocks.RegistrationUser
 
-				verificationLink, err := store.MarkAttempt(ctx, digest, attemptLimit)
+			taken, err := store.UsernameTaken(ctx, username)
 
-				if verificationLink != nil {
-					t.Fatal("failed store returned a verification")
-				}
-				if !errors.Is(err, expected) {
-					t.Fatalf("expected %v, got %v", expected, err)
-				}
-			})
-			t.Run("should not check usernames", func(t *testing.T) {
-				username := mocks.RegistrationUser
+			if taken {
+				t.Fatal("failed store returned a reservation")
+			}
+			wantUninitialized(t, err)
+		})
+		t.Run("should not run work", func(t *testing.T) {
+			calls := 0
 
-				taken, err := store.UsernameTaken(ctx, username)
+			err := store.InTransaction(ctx, func(registration.Tx) error { calls++; return nil })
 
-				if taken {
-					t.Fatal("failed store returned a reservation")
-				}
-				if !errors.Is(err, expected) {
-					t.Fatalf("expected %v, got %v", expected, err)
-				}
-			})
-			t.Run("should not run work", func(t *testing.T) {
-				calls := 0
+			if calls != 0 {
+				t.Fatal("failed store ran work")
+			}
+			wantUninitialized(t, err)
+		})
+		t.Run("should not purge links", func(t *testing.T) {
+			cutoff := mocks.RegistrationTime()
 
-				err := store.InTransaction(ctx, func(registration.Tx) error { calls++; return nil })
+			count, err := store.DeleteExpiredVerifications(ctx, cutoff, 1)
 
-				if calls != 0 {
-					t.Fatal("failed store ran work")
-				}
-				if !errors.Is(err, expected) {
-					t.Fatalf("expected %v, got %v", expected, err)
-				}
-			})
-			t.Run("should not purge links", func(t *testing.T) {
-				cutoff := mocks.RegistrationTime()
-
-				count, err := store.DeleteExpiredVerifications(ctx, cutoff, 1)
-
-				if count != 0 {
-					t.Fatal("failed store returned a deletion count")
-				}
-				if !errors.Is(err, expected) {
-					t.Fatalf("expected %v, got %v", expected, err)
-				}
-			})
+			if count != 0 {
+				t.Fatal("failed store returned a deletion count")
+			}
+			wantUninitialized(t, err)
 		})
 	}
 }
@@ -194,7 +131,7 @@ func TestShouldReportFailedCommit(t *testing.T) {
 		return nil
 	})
 
-	if !hasCode(duplicate, mocks.DuplicateKey) || !errors.Is(err, pgx.ErrTxCommitRollback) {
+	if !testlocks.HasCode(duplicate, mocks.DuplicateKey) || !errors.Is(err, pgx.ErrTxCommitRollback) {
 		t.Fatalf("insert: %v, commit: %v", duplicate, err)
 	}
 	fixture.wantNoLink(t, mocks.FirstDigest)

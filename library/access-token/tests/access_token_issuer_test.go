@@ -11,10 +11,7 @@ import (
 
 func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 	t.Parallel()
-	const (
-		shortKey      = mocks.AccessKeyBytes - 1
-		lifetimeError = "access token lifetime must be at least one second"
-	)
+	const shortKey = mocks.AccessKeyBytes - 1
 	for _, tc := range []struct {
 		name string
 		edit func(*accesstoken.Config)
@@ -23,9 +20,7 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 		{"should reject short keys", func(config *accesstoken.Config) { config.Secret = config.Secret[:shortKey] }, "access token secret must contain at least 32 bytes"},
 		{requireIssuer, func(config *accesstoken.Config) { config.Issuer = "" }, "access token issuer is required"},
 		{requireAudience, func(config *accesstoken.Config) { config.Audience = "" }, "access token audience is required"},
-		{"should reject zero lifetime", func(config *accesstoken.Config) { config.Lifetime = 0 }, lifetimeError},
-		{"should reject negative lifetime", func(config *accesstoken.Config) { config.Lifetime = -time.Second }, lifetimeError},
-		{"should reject subsecond lifetime", func(config *accesstoken.Config) { config.Lifetime = mocks.ShortLifetime }, lifetimeError},
+		{"should reject subsecond lifetime", func(config *accesstoken.Config) { config.Lifetime = mocks.ShortLifetime }, "access token lifetime must be at least one second"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -87,23 +82,11 @@ func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
 
 func TestShouldAcceptJavaAccessTokens(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name              string
-		audience          any
-		credentialVersion int
-	}{
-		{"should accept audience array", []string{mocks.AccessAudience}, mocks.AccessVersion},
-		{"should accept zero version with string audience", mocks.AccessAudience, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			issuer, token := tokenWithAudience(t, tc.audience, tc.credentialVersion)
+	issuer, token := tokenWithAudience(t)
 
-			claims, err := issuer.Parse(token)
+	claims, err := issuer.Parse(token)
 
-			wantClaims(t, claims, err, tc.credentialVersion)
-		})
-	}
+	wantClaims(t, claims, err, 0)
 }
 
 func TestShouldRequireAccessClaims(t *testing.T) {

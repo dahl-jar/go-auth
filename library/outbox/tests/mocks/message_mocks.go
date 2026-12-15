@@ -12,7 +12,6 @@ import (
 
 const (
 	PublisherPanic = "private panic user@example.com userToken"
-	OtherRecipient = "other@example.com"
 	Recipient      = "user@example.com"
 	Token          = "userToken"
 )

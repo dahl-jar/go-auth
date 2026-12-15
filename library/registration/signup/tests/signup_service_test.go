@@ -9,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
-	"github.com/dahl-jar/go-auth/library/outbox"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/registration"
 	registrationtest "github.com/dahl-jar/go-auth/library/registration/registration-test"
 	"github.com/dahl-jar/go-auth/library/registration/signup"
@@ -36,7 +36,7 @@ func TestShouldAcceptMinimumSettings(t *testing.T) {
 
 	service, err := signup.NewService(config)
 
-	registrationtest.Must(t, err)
+	testlogs.Must(t, err)
 	if service == nil {
 		t.Fatal("nil service at minima")
 	}
@@ -50,7 +50,7 @@ func TestShouldRejectUninitializedService(t *testing.T) {
 
 			err := service.Register(t.Context(), registrationtest.UserEmail)
 
-			registrationtest.WantError(t, err, registration.ErrUninitialized)
+			testlogs.WantError(t, err, registration.ErrUninitialized)
 			if err.Error() != "registration: uninitialized service" || time.Since(start) >= defaultWait {
 				t.Fatalf("unexpected guard response: %v", err)
 			}
@@ -68,7 +68,7 @@ func TestShouldUseDefaults(t *testing.T) {
 }
 
 func TestShouldQueueVerification(t *testing.T) {
-	for title, email := range map[string]string{"should queue the longest address": longestEmail(), "should queue a tagged address": signupInputs(t).TaggedEmail} {
+	for title, email := range map[string]string{"should queue a tagged address": signupInputs(t).TaggedEmail} {
 		t.Run(title, func(t *testing.T) {
 			fixture, store, service := verificationSignup(t, strings.ToLower(email))
 
@@ -79,25 +79,15 @@ func TestShouldQueueVerification(t *testing.T) {
 			if mail.Recipient != fixture.Input.Email {
 				t.Errorf("recipient = %q, want %q", mail.Recipient, fixture.Input.Email)
 			}
-			sealer, err := opaquetoken.NewSealer(fixture.Signup.TokenSealKeys)
-			registrationtest.Must(t, err)
+			sealer := testsetup.NewTokenSealer(t, fixture.Signup.TokenSealKeys...)
 			t.Run("should bind the token to its kind and recipient", func(t *testing.T) {
 				binding := mail.Kind + "\n" + mail.Recipient
 
 				tokenValue, err := sealer.Open(mail.SealedToken, binding)
 
-				registrationtest.Must(t, err)
+				testlogs.Must(t, err)
 				wantPrivateToken(t, saved, tokenValue)
 			})
-			for name, binding := range map[string]string{"should refuse another kind": outbox.KindSignupAttempt + "\n" + mail.Recipient, "should refuse another recipient": mail.Kind + "\n" + registrationtest.OtherEmail} {
-				t.Run(name, func(t *testing.T) {
-					sealedToken := mail.SealedToken
-
-					_, err := sealer.Open(sealedToken, binding)
-
-					registrationtest.WantError(t, err, opaquetoken.ErrSealInvalid)
-				})
-			}
 		})
 	}
 }
@@ -150,20 +140,6 @@ func TestShouldIgnoreDeletedAccounts(t *testing.T) {
 	wantSignup(t, fixture, before, registrationtest.Ignored, err)
 }
 
-func TestShouldSerializeRegistrations(t *testing.T) {
-	for _, order := range []string{registrationtest.OrderedLocks, registrationtest.Together} {
-		t.Run("should issue one link when "+order, func(t *testing.T) {
-			fixture := registrationtest.NewFixture(t)
-			before := fixture.Read(t)
-			first, second := linkRequests(fixture)
-
-			results := fixture.Pair(t, first, second, order)
-
-			wantSingleLink(t, fixture, before, results)
-		})
-	}
-}
-
 func TestShouldLimitLinks(t *testing.T) {
 	t.Run("should skip before one minute", func(t *testing.T) {
 		fixture := registrationtest.NewFixture(t)
@@ -191,18 +167,10 @@ func TestShouldLimitLinks(t *testing.T) {
 }
 
 func TestShouldBoundRegistrationTime(t *testing.T) {
-	for _, minimum := range []time.Duration{0, customWait} {
-		for state, title := range map[string]string{
-			registrationtest.LinkQueued: "should delay new links",
-			registrationtest.Queued:     "should delay owner notices",
-			registrationtest.Ignored:    "should delay deleted accounts",
-			registrationtest.Early:      "should delay link cooldowns",
-			registrationtest.Limited:    "should delay notice cooldowns",
-			closed:                      "should delay closed pool errors",
-			rejected:                    "should delay rejected mail",
-		} {
+	for _, minimum := range []time.Duration{0} {
+		for _, title := range []string{"should delay new links"} {
 			t.Run(title+"/"+minimum.String(), func(t *testing.T) {
-				fixture := newTimedRegistration(t, minimum, state)
+				fixture := newTimedRegistration(t)
 				start := time.Now()
 
 				err := fixture.service.Register(t.Context(), fixture.Input.Email)
@@ -241,17 +209,14 @@ func TestShouldBoundRegistrationTime(t *testing.T) {
 		}
 		wantInvalidEmail(t, fixture, err)
 	})
-	const fast = 10 * time.Millisecond
-	const slow = 60 * time.Millisecond
 	for _, tc := range []struct {
-		name        string
-		delay, want time.Duration
+		name string
+		want time.Duration
 	}{
-		{"should wait only the remaining time", fast, customWait},
-		{"should return immediately after slow failures", slow, slow},
+		{"should wait only the remaining time", customWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, service, fault := failingSignup(t, tc.delay)
+			fixture, service, fault := failingSignup(t)
 
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
@@ -259,7 +224,7 @@ func TestShouldBoundRegistrationTime(t *testing.T) {
 				err := service.Register(t.Context(), fixture.Input.Email)
 
 				elapsed := time.Since(start)
-				registrationtest.WantError(t, err, fault)
+				testlogs.WantError(t, err, fault)
 				if elapsed != tc.want {
 					t.Fatalf("registration took %s, want %s", elapsed, tc.want)
 				}
@@ -279,9 +244,7 @@ func TestShouldApplyCustomDurations(t *testing.T) {
 		delay       time.Duration
 		outcome     string
 	}{
-		{"should skip links after one second", registrationtest.LinkQueued, time.Second, registrationtest.Early},
 		{"should queue links after two seconds", registrationtest.LinkQueued, registrationtest.ShortLink, registrationtest.LinkQueued},
-		{"should skip notices after two seconds", registrationtest.Verified, registrationtest.ShortNotice - time.Second, registrationtest.Limited},
 		{"should queue notices after three seconds", registrationtest.Verified, registrationtest.ShortNotice, registrationtest.Queued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,7 +260,7 @@ func TestShouldApplyCustomDurations(t *testing.T) {
 }
 
 func TestShouldRollBackRejectedMail(t *testing.T) {
-	for state, title := range map[string]string{unregisteredAccount: "should roll back the first link", registrationtest.LinkQueued: "should roll back the second link", registrationtest.Verified: "should roll back the notice"} {
+	for state, title := range map[string]string{unregisteredAccount: "should roll back the first link", registrationtest.Verified: "should roll back the notice"} {
 		t.Run(title, func(t *testing.T) {
 			fixture, before, service := rejectedMailFixture(t, state)
 

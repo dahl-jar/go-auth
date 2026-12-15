@@ -3,6 +3,7 @@ package postgresstoretests
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
@@ -40,10 +44,6 @@ func (fixture credentialFixture) links() (resetRow, resetRow, resetRow) {
 	return first, prior, foreign
 }
 
-func (link resetRow) insert(ctx context.Context, transaction credentials.Tx) error {
-	return transaction.InsertResetToken(ctx, link.userID, link.digest, link.mailID, link.issued, link.expires)
-}
-
 func (fixture credentialFixture) seedLinks(t *testing.T, links ...resetRow) {
 	t.Helper()
 	for _, link := range links {
@@ -54,25 +54,26 @@ func (fixture credentialFixture) seedLinks(t *testing.T, links ...resetRow) {
 func (fixture credentialFixture) wantLinks(t *testing.T, expected ...resetRow) {
 	t.Helper()
 	slices.SortFunc(expected, func(left, right resetRow) int { return cmp.Compare(left.digest, right.digest) })
-	rows, err := fixture.accounts.pool.Query(t.Context(), mocks.ReadResetTokens)
-	check(t, err)
-	defer rows.Close()
-	position := 0
-	for rows.Next() {
-		var actual resetRow
-		check(t, rows.Scan(&actual.digest, &actual.userID, &actual.issued, &actual.expires, &actual.attempts))
+	rows := testrows.ReadResetTokens(t, t.Context(), fixture.accounts.pool)
+	for position, actual := range rows {
 		if position >= len(expected) {
-			t.Fatalf("unexpected link %s", actual.digest)
+			t.Fatalf("unexpected link %s", actual.Digest)
 		}
 		want := expected[position]
-		if actual.digest != want.digest || actual.userID != want.userID || actual.attempts != want.attempts || !actual.issued.Equal(want.issued) || !actual.expires.Equal(want.expires) {
+		wantRow := testrows.ResetTokenRow{
+			MailID:   sql.NullInt64{Int64: want.mailID, Valid: want.mailID != 0},
+			UserID:   want.userID,
+			Digest:   want.digest,
+			Issued:   want.issued,
+			Expires:  want.expires,
+			Attempts: want.attempts,
+		}
+		if !testrows.EqualResetTokenRow(actual, wantRow) {
 			t.Fatalf("got link %+v, want %+v", actual, want)
 		}
-		position++
 	}
-	check(t, rows.Err())
-	if position != len(expected) {
-		t.Fatalf("got %d links, want %d", position, len(expected))
+	if len(rows) != len(expected) {
+		t.Fatalf("got %d links, want %d", len(rows), len(expected))
 	}
 }
 
@@ -97,47 +98,25 @@ func (fixture credentialFixture) purgeLinks(t *testing.T, ctx context.Context, l
 	future := link("d", time.Microsecond)
 	fixture.seedLinks(t, locked, oldest, second, first, third, future)
 	holder, err := fixture.accounts.pool.Begin(ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	t.Cleanup(func() { rollback(t, ctx, holder) })
-	check(t, probeReset(ctx, holder, locked.digest))
+	testlogs.Must(t, testlocks.Probe(ctx, holder, mocks.ProbeResetToken, locked.digest))
 	if limited {
 		return []resetRow{second, third, future, locked}
 	}
 	return []resetRow{future, locked}
 }
 
-func probeReset(ctx context.Context, database rowReader, digest string) error {
-	var found int
-	return database.QueryRow(ctx, mocks.ProbeResetToken, digest).Scan(&found)
-}
-
 func (fixture credentialFixture) holdReset(t *testing.T, ctx context.Context) pgx.Tx {
 	t.Helper()
 	connection, err := pgx.ConnectConfig(ctx, fixture.accounts.pool.Config().ConnConfig)
-	check(t, err)
-	t.Cleanup(func() { check(t, connection.Close(ctx)) })
+	testlogs.Must(t, err)
+	t.Cleanup(func() { testlogs.Must(t, connection.Close(ctx)) })
 	holder, err := connection.Begin(ctx)
-	check(t, err)
+	testlogs.Must(t, err)
 	t.Cleanup(func() { rollback(t, ctx, holder) })
-	check(t, probeReset(ctx, holder, mocks.FirstDigest))
+	testlogs.Must(t, testlocks.Probe(ctx, holder, mocks.ProbeResetToken, mocks.FirstDigest))
 	return holder
-}
-
-func startCredentialWork(t *testing.T, ctx context.Context, work func(context.Context) error) (<-chan struct{}, func() error) {
-	t.Helper()
-	worker, cancel := context.WithCancel(ctx)
-	result := make(chan error, 1)
-	done := make(chan struct{})
-	join := func() error {
-		<-done
-		return <-result
-	}
-	t.Cleanup(func() { cancel(); <-done })
-	go func() {
-		defer close(done)
-		result <- work(worker)
-	}()
-	return done, join
 }
 
 func (fixture credentialFixture) holdCredentialOwner(t *testing.T, ctx context.Context) pgx.Tx {

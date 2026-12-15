@@ -1,28 +1,18 @@
 package resettests
 
 import (
-	"errors"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	credentialstest "github.com/dahl-jar/go-auth/library/credentials/credentials-test"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 )
 
-func armFailure(t *testing.T, fixture *credentialstest.Fixture, step string) error {
-	t.Helper()
-	fault := errors.New("fault")
-	fixture.Fault(step, fault)
-	return fault
-}
-
 func wantCommitFailure(t *testing.T, fixture *credentialstest.Fixture, err error) {
 	t.Helper()
 	const uniqueViolation = "23505"
-	failure, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || failure.Code != uniqueViolation {
+	if !testlocks.HasCode(err, uniqueViolation) {
 		t.Fatalf("commit error = %v, want SQLSTATE %s", err, uniqueViolation)
 	}
 	fixture.WantLog(t)
@@ -30,7 +20,8 @@ func wantCommitFailure(t *testing.T, fixture *credentialstest.Fixture, err error
 
 func priorNotice(t *testing.T, fixture *credentialstest.Fixture) {
 	t.Helper()
-	postgresstoretest.InsertOutboxRow(t, fixture.Pool, postgresstoretest.OutboxRow{Kind: outbox.KindPasswordChanged, Recipient: credentialstest.OwnerEmail, CreatedAt: fixture.Now, NextAttemptAt: fixture.Now, ExpiresAt: fixture.Now.Add(noticeLifetime)})
+	now := fixture.Clock.Now()
+	postgresstoretest.InsertOutboxRow(t, fixture.Pool, postgresstoretest.OutboxRow{Kind: outbox.KindPasswordChanged, Recipient: credentialstest.OwnerEmail, CreatedAt: now, NextAttemptAt: now, ExpiresAt: now.Add(noticeLifetime)})
 }
 
 func TestShouldRejectUnsafePasswords(t *testing.T) {

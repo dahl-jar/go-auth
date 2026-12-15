@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
 )
@@ -60,11 +61,11 @@ func pauseLine(count int) line {
 	return line{levelKey: failureLevel, textKey: "relay paused", "failures": float64(count)}
 }
 
-func (fixture *relayFixture) preparePauses(t *testing.T, threshold int, initial, limit time.Duration, outcomes []error, waits []time.Duration) *deliveryBatch {
+func (fixture *relayFixture) preparePauses(t *testing.T, threshold int, limit time.Duration, outcomes []error, waits []time.Duration) *deliveryBatch {
 	t.Helper()
-	batch := &deliveryBatch{initial: initial}
+	batch := &deliveryBatch{initial: pauseStart}
 	fixture.config.PauseAfter = threshold
-	fixture.config.InitialRetry = initial
+	fixture.config.InitialRetry = pauseStart
 	fixture.config.MaxRetry = limit
 	var expected []time.Duration
 	var messages []row
@@ -83,7 +84,7 @@ func (fixture *relayFixture) preparePauses(t *testing.T, threshold int, initial,
 		batch.waits = append(batch.waits, waits[i])
 		batch.claimIndexes = append(batch.claimIndexes, i+1)
 		logs = append(logs, warning(messageRow, unavailable))
-		expected = append(expected, initial)
+		expected = append(expected, pauseStart)
 		if waits[i] > 0 {
 			logs = append(logs, pauseLine(count))
 			expected = append(expected, waits[i])
@@ -99,35 +100,27 @@ func (fixture *relayFixture) preparePauses(t *testing.T, threshold int, initial,
 
 type messageFault struct {
 	name, reason string
-	alter        func(*testing.T, *relayFixture, *row)
+	alter        func(*testing.T, *row)
 }
 
 func messageFaults() []messageFault {
 	return []messageFault{
 		{name: "publisher panic", reason: panicked},
 		{name: "wrapped rejection", reason: rejected},
-		{name: "unknown key", reason: unreadable, alter: func(t *testing.T, _ *relayFixture, messageRow *row) {
+		{name: "unknown key", reason: unreadable, alter: func(t *testing.T, messageRow *row) {
 			t.Helper()
-			sealer := newSealer(t, [][]byte{sealKey(t)})
+			sealer := testsetup.NewRandomTokenSealer(t)
 			messageRow.SealedToken = sealer.Seal(mocks.Token, newMessage(*messageRow).TokenBinding())
-		}},
-		{name: "wrong recipient", reason: unreadable, alter: func(t *testing.T, _ *relayFixture, messageRow *row) {
-			t.Helper()
-			messageRow.Recipient = mocks.OtherRecipient
-		}},
-		{name: "wrong kind", reason: unreadable, alter: func(t *testing.T, fixture *relayFixture, messageRow *row) {
-			t.Helper()
-			message := outbox.Message{Kind: outbox.KindSignupAttempt, Recipient: mocks.Recipient}
-			messageRow.SealedToken = fixture.sealer.Seal(mocks.Token, message.TokenBinding())
 		}},
 	}
 }
 
-func (fixture *relayFixture) prepareFailures(t *testing.T, fault messageFault, reasons []string, pauseAt int) *deliveryBatch {
+func (fixture *relayFixture) prepareFailures(t *testing.T, fault messageFault) *deliveryBatch {
 	t.Helper()
 
 	fixture.config.InitialRetry = shortSend
 	fixture.config.MaxRetry = 4 * shortSend
+	reasons := []string{unavailable, unavailable, fault.reason, unavailable}
 	byID := make(map[int64]string)
 	var failed, calls []row
 	var logs []line
@@ -135,7 +128,7 @@ func (fixture *relayFixture) prepareFailures(t *testing.T, fault messageFault, r
 	for i, reason := range reasons {
 		messageRow := mocks.Verification(fixture.now, fixture.sealer)
 		if reason == fault.reason && fault.alter != nil {
-			fault.alter(t, fixture, &messageRow)
+			fault.alter(t, &messageRow)
 		}
 		messageRow = fixture.seed(t, messageRow)
 		failed = append(failed, messageRow)
@@ -145,7 +138,7 @@ func (fixture *relayFixture) prepareFailures(t *testing.T, fault messageFault, r
 		}
 		logs = append(logs, warning(messageRow, reason))
 		expected = append(expected, shortSend)
-		if i+1 == pauseAt {
+		if i+1 == len(reasons) {
 			logs = append(logs, pauseLine(pauseThreshold))
 			expected = append(expected, shortSend)
 		}

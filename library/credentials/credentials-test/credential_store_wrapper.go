@@ -8,6 +8,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/credentials"
 	"github.com/dahl-jar/go-auth/library/credentials/change"
 	"github.com/dahl-jar/go-auth/library/credentials/reset"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 )
@@ -43,15 +44,8 @@ func (store *Store) fail(step string) error {
 	return nil
 }
 
-func pause(ctx context.Context, callback func(context.Context) error) error {
-	if callback == nil {
-		return nil
-	}
-	return callback(ctx)
-}
-
 func (store *Store) InTransaction(ctx context.Context, work func(credentials.Tx) error) error {
-	if err := pause(ctx, store.before); err != nil {
+	if err := testlocks.Pause(ctx, store.before); err != nil {
 		return err
 	}
 	if err := store.fail("begin"); err != nil {
@@ -63,7 +57,7 @@ func (store *Store) InTransaction(ctx context.Context, work func(credentials.Tx)
 	if err != nil {
 		return err
 	}
-	return pause(ctx, store.after)
+	return testlocks.Pause(ctx, store.after)
 }
 
 func (store *Store) UserByID(ctx context.Context, id int64) (*credentials.StoredUser, error) {
@@ -105,7 +99,7 @@ func (wrapped *transaction) afterLock(ctx context.Context, user *credentials.Sto
 	if err != nil || user == nil {
 		return user, err
 	}
-	if err := pause(ctx, wrapped.owner.locked); err != nil {
+	if err := testlocks.Pause(ctx, wrapped.owner.locked); err != nil {
 		return nil, err
 	}
 	return user, nil

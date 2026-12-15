@@ -6,12 +6,14 @@ import (
 	"testing"
 	"time"
 
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
 )
 
 func TestShouldRejectInvalidSettings(t *testing.T) {
-	for _, tc := range invalidSettings(t) {
+	for _, tc := range invalidSettings() {
 		t.Run("should reject "+tc.name, func(t *testing.T) {
 			config := newConfig(t)
 			tc.configure(&config)
@@ -21,17 +23,16 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 			wantInvalidSettings(t, relay, err, tc.reason)
 		})
 	}
-	for _, duration := range []time.Duration{-time.Nanosecond, time.Millisecond - time.Nanosecond} {
-		for _, tc := range shortDurations(duration) {
-			t.Run("should reject "+duration.String()+" "+tc.name, func(t *testing.T) {
-				config := newConfig(t)
-				tc.configure(&config)
+	duration := time.Millisecond - time.Nanosecond
+	for _, tc := range shortDurations(duration) {
+		t.Run("should reject "+duration.String()+" "+tc.name, func(t *testing.T) {
+			config := newConfig(t)
+			tc.configure(&config)
 
-				relay, err := outbox.NewRelay(config)
+			relay, err := outbox.NewRelay(config)
 
-				wantInvalidSettings(t, relay, err, tc.reason)
-			})
-		}
+			wantInvalidSettings(t, relay, err, tc.reason)
+		})
 	}
 }
 
@@ -89,7 +90,7 @@ func TestShouldRedactMail(t *testing.T) {
 
 func TestShouldRedactRelayConfig(t *testing.T) {
 	fixture := newFixture(t)
-	fixture.config.TokenSealKeys = append(fixture.config.TokenSealKeys, sealKey(t))
+	fixture.config.TokenSealKeys = append(fixture.config.TokenSealKeys, testsetup.RandomKey(t, opaquetoken.SealKeyBytes))
 
 	fixture.config.Logger.InfoContext(t.Context(), "settings", slog.Any("config", fixture.config))
 

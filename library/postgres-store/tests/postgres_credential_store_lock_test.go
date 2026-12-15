@@ -8,6 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
@@ -16,12 +19,12 @@ func TestShouldReadCredentialsWithoutWaiting(t *testing.T) {
 		fixture := newCredentialFixture(t)
 		ctx := sessionFixture{pool: fixture.accounts.pool}.bounded(t)
 		holder := fixture.holdCredentialOwner(t, ctx)
-		_, err := holder.Exec(ctx, mocks.ChangeUserHash, fixture.userID, mocks.ReplacementHash)
-		check(t, err)
+		_, err := holder.Exec(ctx, testrows.UpdateUserPasswordHashQuery, fixture.userID, mocks.ReplacementHash)
+		testlogs.Must(t, err)
 
 		owner, err := fixture.store.UserByID(ctx, fixture.userID)
 
-		check(t, err)
+		testlogs.Must(t, err)
 		fixture.wantOwner(t, owner)
 	})
 }
@@ -42,17 +45,17 @@ func TestShouldLockOwnerBeforeResetLink(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		ownerProbe = probe(ctx, fixture.accounts.pool, mocks.ProbeUser, fixture.userID)
-		before = probeReset(ctx, fixture.accounts.pool, link.digest)
+		ownerProbe = testlocks.Probe(ctx, fixture.accounts.pool, testlocks.ProbeUserLock, fixture.userID)
+		before = testlocks.Probe(ctx, fixture.accounts.pool, mocks.ProbeResetToken, link.digest)
 		token, err = transaction.LockResetToken(ctx, link.digest)
-		after = probeReset(ctx, fixture.accounts.pool, link.digest)
+		after = testlocks.Probe(ctx, fixture.accounts.pool, mocks.ProbeResetToken, link.digest)
 		return err
 	})
 
-	check(t, err)
+	testlogs.Must(t, err)
 	fixture.wantOwner(t, owner)
 	wantLocked(t, ownerProbe)
-	check(t, before)
+	testlogs.Must(t, before)
 	wantReset(t, token, link)
 	wantLocked(t, after)
 }
@@ -92,22 +95,22 @@ func TestShouldCapConcurrentResetAttempts(t *testing.T) {
 			holder := fixture.holdReset(t, ctx)
 			var first, second *credentials.StoredResetToken
 
-			done, joinFirst := startCredentialWork(t, ctx, func(worker context.Context) error {
+			firstWork := testlocks.Start(t, ctx, func(worker context.Context) error {
 				var err error
 				first, err = fixture.store.MarkResetAttempt(worker, link.digest, attemptLimit)
 				return err
 			})
-			secondDone, joinSecond := startCredentialWork(t, ctx, func(worker context.Context) error {
+			secondWork := testlocks.Start(t, ctx, func(worker context.Context) error {
 				var err error
 				second, err = fixture.store.MarkResetAttempt(worker, link.digest, attemptLimit)
 				return err
 			})
-			check(t, waitForResetWriters(ctx, holder, done, secondDone))
-			check(t, holder.Commit(ctx))
-			firstError, secondError := joinFirst(), joinSecond()
+			testlogs.Must(t, waitForResetWriters(ctx, holder, firstWork.Done, secondWork.Done))
+			testlogs.Must(t, holder.Commit(ctx))
+			firstError, secondError := <-firstWork.Result, <-secondWork.Result
 
-			check(t, firstError)
-			check(t, secondError)
+			testlogs.Must(t, firstError)
+			testlogs.Must(t, secondError)
 			if first == nil || second == nil {
 				t.Fatal("missing counted attempts")
 			}
