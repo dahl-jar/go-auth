@@ -1,25 +1,22 @@
 package credentialstest
 
 import (
-	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/dahl-jar/go-auth/library/credentials/reset"
-	"github.com/dahl-jar/go-auth/library/password"
-	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
-
-	"github.com/jackc/pgx/v5"
-
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	"github.com/dahl-jar/go-auth/library/credentials/reset"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
-
+	"github.com/dahl-jar/go-auth/library/password"
+	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/session"
 )
@@ -27,42 +24,10 @@ import (
 const malformedHash = "bad"
 
 type Snapshot struct {
-	users    []userRow
-	links    []linkRow
-	sessions []sessionRow
+	users    []testrows.UserRow
+	links    []testrows.ResetTokenRow
+	sessions []testrows.RefreshTokenRow
 	mail     []postgresstoretest.OutboxRow
-}
-
-type userRow struct {
-	ID                        int64
-	Username, Email, Hash     string
-	CredentialVersion         int
-	Created                   time.Time
-	Verified, Deleted, Notice *time.Time
-}
-
-type linkRow struct {
-	MailID          sql.NullInt64
-	UserID          int64
-	Digest          string
-	Issued, Expires time.Time
-	Attempts        int
-}
-
-type sessionRow struct {
-	UserID  int64
-	Digest  string
-	Expires time.Time
-	Revoked *time.Time
-}
-
-func readRows[Row any](ctx context.Context, t *testing.T, fixture *Fixture, query string) []Row {
-	t.Helper()
-	rows, err := fixture.Pool.Query(ctx, query)
-	must(t, err)
-	result, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Row])
-	must(t, err)
-	return result
 }
 
 func (fixture *Fixture) Read(t *testing.T) Snapshot {
@@ -73,53 +38,25 @@ func (fixture *Fixture) Read(t *testing.T) Snapshot {
 func (fixture *Fixture) ReadContext(ctx context.Context, t *testing.T) Snapshot {
 	t.Helper()
 	return Snapshot{
-		users:    readRows[userRow](ctx, t, fixture, ReadUsers),
-		links:    readRows[linkRow](ctx, t, fixture, ReadLinks),
-		sessions: readRows[sessionRow](ctx, t, fixture, ReadSessions),
-		mail:     readRows[postgresstoretest.OutboxRow](ctx, t, fixture, ReadCredentialMail),
+		users:    testrows.ReadUsers(t, ctx, fixture.Pool),
+		links:    testrows.ReadResetTokens(t, ctx, fixture.Pool),
+		sessions: testrows.ReadRefreshTokens(t, ctx, fixture.Pool),
+		mail:     postgresstoretest.ReadOutboxRowsContext(t, ctx, fixture.Pool),
 	}
-}
-
-func sameTime(first, second *time.Time) bool {
-	if first == nil || second == nil {
-		return first == second
-	}
-	return first.Equal(*second)
-}
-
-func sameUser(first, second userRow) bool {
-	return first.ID == second.ID && first.Username == second.Username && first.Email == second.Email &&
-		first.Hash == second.Hash && first.CredentialVersion == second.CredentialVersion && first.Created.Equal(second.Created) &&
-		sameTime(first.Verified, second.Verified) && sameTime(first.Deleted, second.Deleted) && sameTime(first.Notice, second.Notice)
-}
-
-func sameLink(first, second linkRow) bool {
-	return first.UserID == second.UserID && first.Digest == second.Digest && first.Attempts == second.Attempts && first.MailID == second.MailID &&
-		first.Issued.Equal(second.Issued) && first.Expires.Equal(second.Expires)
-}
-
-func sameSession(first, second sessionRow) bool {
-	return first.UserID == second.UserID && first.Digest == second.Digest && first.Expires.Equal(second.Expires) && sameTime(first.Revoked, second.Revoked)
-}
-
-func sameMail(first, second postgresstoretest.OutboxRow) bool {
-	return first.ID == second.ID && first.Kind == second.Kind && first.Recipient == second.Recipient &&
-		first.AttemptCount == second.AttemptCount && bytes.Equal(first.SealedToken, second.SealedToken) &&
-		first.ExpiresAt.Equal(second.ExpiresAt) && first.NextAttemptAt.Equal(second.NextAttemptAt) && first.CreatedAt.Equal(second.CreatedAt)
 }
 
 func (snapshot Snapshot) check(t *testing.T, want Snapshot) {
 	t.Helper()
-	if !slices.EqualFunc(snapshot.users, want.users, sameUser) {
+	if !slices.EqualFunc(snapshot.users, want.users, testrows.EqualUserRow) {
 		t.Fatal("unexpected account state")
 	}
-	if !slices.EqualFunc(snapshot.links, want.links, sameLink) {
+	if !slices.EqualFunc(snapshot.links, want.links, testrows.EqualResetTokenRow) {
 		t.Fatal("unexpected reset token state")
 	}
-	if !slices.EqualFunc(snapshot.sessions, want.sessions, sameSession) {
+	if !slices.EqualFunc(snapshot.sessions, want.sessions, testrows.EqualRefreshTokenRow) {
 		t.Fatal("unexpected refresh token state")
 	}
-	if !slices.EqualFunc(snapshot.mail, want.mail, sameMail) {
+	if !slices.EqualFunc(snapshot.mail, want.mail, testrows.EqualOutboxRow) {
 		t.Fatal("unexpected outbox state")
 	}
 }
@@ -128,7 +65,7 @@ func (fixture *Fixture) WantUnchanged(t *testing.T, before Snapshot, attempts in
 	t.Helper()
 	before.links = slices.Clone(before.links)
 	if attempts != 0 {
-		index := slices.IndexFunc(before.links, func(link linkRow) bool { return link.UserID == fixture.UserID })
+		index := slices.IndexFunc(before.links, func(link testrows.ResetTokenRow) bool { return link.UserID == fixture.UserID })
 		if index < 0 {
 			t.Fatal("missing owner link for attempt delta")
 		}
@@ -138,7 +75,7 @@ func (fixture *Fixture) WantUnchanged(t *testing.T, before Snapshot, attempts in
 	fixture.wantUnchangedAccess(t, before.users)
 }
 
-func (fixture *Fixture) wantUnchangedAccess(t *testing.T, users []userRow) {
+func (fixture *Fixture) wantUnchangedAccess(t *testing.T, users []testrows.UserRow) {
 	t.Helper()
 	for _, user := range users {
 		if user.Verified == nil || user.Deleted != nil {
@@ -155,7 +92,7 @@ func (fixture *Fixture) wantUnchangedAccess(t *testing.T, users []userRow) {
 		}
 		if user.Hash == malformedHash {
 			grant, err := fixture.Sessions.Login(t.Context(), session.LoginInput{Identifier: user.Email, Password: fixture.Old})
-			WantError(t, err, password.ErrHashMalformed)
+			testlogs.WantError(t, err, password.ErrHashMalformed)
 			if grant != (session.Grant{}) {
 				t.Fatal("malformed password hash returned a grant")
 			}
@@ -166,20 +103,18 @@ func (fixture *Fixture) wantUnchangedAccess(t *testing.T, users []userRow) {
 }
 
 func (fixture *Fixture) timestamp() time.Time {
-	return fixture.Now.UTC().Truncate(time.Microsecond)
+	return fixture.Clock.Now().UTC().Truncate(time.Microsecond)
 }
 
 func (fixture *Fixture) Digest(t *testing.T, token string) string {
 	t.Helper()
-	tokens, err := opaquetoken.NewHasher(fixture.HashKey)
-	must(t, err)
-	return tokens.Digest(token)
+	return testrows.TokenDigest(t, fixture.HashKey, token)
 }
 
 func (fixture *Fixture) WantReplacement(t *testing.T, before Snapshot, kept, secret string, expiry time.Time) {
 	t.Helper()
 	actual := fixture.Read(t)
-	index := slices.IndexFunc(before.users, func(user userRow) bool { return user.ID == fixture.UserID })
+	index := slices.IndexFunc(before.users, func(user testrows.UserRow) bool { return user.ID == fixture.UserID })
 	if index < 0 || len(actual.users) != len(before.users) {
 		t.Fatal("missing replacement owner or changed account count")
 	}
@@ -195,7 +130,7 @@ func (fixture *Fixture) WantReplacement(t *testing.T, before Snapshot, kept, sec
 	}
 	before.users = slices.Clone(before.users)
 	before.users[index] = owner
-	before.links = slices.DeleteFunc(slices.Clone(before.links), func(link linkRow) bool { return link.UserID == owner.ID })
+	before.links = slices.DeleteFunc(slices.Clone(before.links), func(link testrows.ResetTokenRow) bool { return link.UserID == owner.ID })
 	fixture.expectRevocations(t, &before, kept, now)
 	before.expectNotice(t, actual, owner.Email, now, expiry)
 	actual.check(t, before)
@@ -203,7 +138,7 @@ func (fixture *Fixture) WantReplacement(t *testing.T, before Snapshot, kept, sec
 	fixture.login(t, owner.Email, secret, owner.ID)
 	if secret != fixture.Old {
 		grant, err := fixture.Sessions.Login(t.Context(), session.LoginInput{Identifier: owner.Email, Password: fixture.Old})
-		WantError(t, err, session.ErrInvalidCredentials)
+		testlogs.WantError(t, err, session.ErrInvalidCredentials)
 		if grant != (session.Grant{}) {
 			t.Fatal("old password returned a grant")
 		}
@@ -216,13 +151,13 @@ func (fixture *Fixture) expectRevocations(t *testing.T, before *Snapshot, kept s
 	before.sessions = slices.Clone(before.sessions)
 	keptDigest := fixture.Digest(t, kept)
 	for index, row := range before.sessions {
-		if row.UserID != fixture.UserID || row.Revoked != nil {
+		if row.UserID != fixture.UserID || row.RevokedAt != nil {
 			continue
 		}
-		if kept != "" && row.Digest == keptDigest && row.Expires.After(now) {
+		if kept != "" && row.TokenHash == keptDigest && row.ExpiresAt.After(now) {
 			continue
 		}
-		before.sessions[index].Revoked = &now
+		before.sessions[index].RevokedAt = &now
 	}
 }
 
@@ -254,8 +189,8 @@ func (fixture *Fixture) wantImmediateLink(t *testing.T, email string) {
 	config.TokenHashKey = slices.Clone(fixture.HashKey)
 	config.TokenSealKeys = [][]byte{slices.Clone(fixture.SealKeys[0])}
 	service, err := reset.NewService(config)
-	must(t, err)
-	must(t, service.Request(t.Context(), email))
+	testlogs.Must(t, err)
+	testlogs.Must(t, service.Request(t.Context(), email))
 	fixture.openLink(t, email, fixture.Read(t))
 }
 
@@ -280,7 +215,7 @@ func (fixture *Fixture) checkSessions(t *testing.T, kept string) {
 func (fixture *Fixture) wantAccess(t *testing.T, grant session.Grant, userID int64) {
 	t.Helper()
 	id, err := fixture.Sessions.CheckAccessToken(t.Context(), grant.AccessToken)
-	must(t, err)
+	testlogs.Must(t, err)
 	if id != userID || grant.UserID != userID {
 		t.Fatal("wrong session owner")
 	}
@@ -289,7 +224,7 @@ func (fixture *Fixture) wantAccess(t *testing.T, grant session.Grant, userID int
 func (fixture *Fixture) wantRefresh(t *testing.T, grant session.Grant, userID int64) {
 	t.Helper()
 	renewed, err := fixture.Sessions.Refresh(t.Context(), grant.RefreshToken)
-	must(t, err)
+	testlogs.Must(t, err)
 	fixture.wantAccess(t, renewed, userID)
 }
 
@@ -311,7 +246,7 @@ func (fixture *Fixture) WantRevoked(t *testing.T, grant session.Grant) {
 	t.Helper()
 	fixture.wantInvalidAccess(t, grant)
 	renewed, err := fixture.Sessions.Refresh(t.Context(), grant.RefreshToken)
-	WantError(t, err, session.ErrInvalidRefreshToken)
+	testlogs.WantError(t, err, session.ErrInvalidRefreshToken)
 	if renewed != (session.Grant{}) {
 		t.Fatal("revoked session returned a grant")
 	}
@@ -338,14 +273,11 @@ func resetMail(t *testing.T, snapshot Snapshot, email string) postgresstoretest.
 func (fixture *Fixture) openLink(t *testing.T, email string, snapshot Snapshot) string {
 	t.Helper()
 	mail := resetMail(t, snapshot, email)
-	sealer, err := opaquetoken.NewSealer(fixture.SealKeys)
-	must(t, err)
-	message := outbox.Message{Kind: mail.Kind, Recipient: email}
-	token, err := sealer.Open(mail.SealedToken, message.TokenBinding())
-	must(t, err)
+	sealer := testsetup.NewTokenSealer(t, fixture.SealKeys...)
+	token := testrows.OpenOutboxToken(t, sealer, mail)
 	for _, wrong := range []outbox.Message{{Kind: outbox.KindPasswordChanged, Recipient: email}, {Kind: mail.Kind, Recipient: "wrong-" + email}} {
-		_, err = sealer.Open(mail.SealedToken, wrong.TokenBinding())
-		WantError(t, err, opaquetoken.ErrSealInvalid)
+		_, err := sealer.Open(mail.SealedToken, wrong.TokenBinding())
+		testlogs.WantError(t, err, opaquetoken.ErrSealInvalid)
 	}
 	digest := fixture.Digest(t, token)
 	for _, link := range snapshot.links {
@@ -362,16 +294,16 @@ func (fixture *Fixture) openLink(t *testing.T, email string, snapshot Snapshot) 
 	return ""
 }
 
-func (fixture *Fixture) WantLink(t *testing.T, email string, lifetime time.Duration) {
+func (fixture *Fixture) WantLink(t *testing.T, lifetime time.Duration) {
 	t.Helper()
 	snapshot := fixture.Read(t)
-	mail := resetMail(t, snapshot, email)
+	mail := resetMail(t, snapshot, OwnerEmail)
 	now := fixture.timestamp()
 	expiry := now.Add(lifetime)
 	if !mail.CreatedAt.Equal(now) || !mail.NextAttemptAt.Equal(now) || !mail.ExpiresAt.Equal(expiry) || mail.AttemptCount != 0 {
 		t.Fatal("unexpected reset mail schedule")
 	}
-	digest := fixture.Digest(t, fixture.openLink(t, email, snapshot))
+	digest := fixture.Digest(t, fixture.openLink(t, OwnerEmail, snapshot))
 	for _, link := range snapshot.links {
 		if link.Digest == digest && link.Issued.Equal(now) && link.Expires.Equal(expiry) && link.Attempts == 0 {
 			return

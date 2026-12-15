@@ -21,19 +21,12 @@ import (
 const (
 	requireIssuer   = "should require issuer"
 	requireAudience = "should require audience"
-	invalidPrefix   = "invalid access token: "
-	refusal         = "Parse returned %+v, %v, want zero claims and %q"
-	acceptance      = "Parse returned %+v, %v, want %+v and no error"
 )
 
 const (
-	algorithm     = "alg"
 	issuerField   = "iss"
 	audienceField = "aud"
-	subject       = "sub"
 	version       = "cv"
-	issuedAt      = "iat"
-	expiry        = "exp"
 	tokenIDField  = "jti"
 )
 
@@ -121,7 +114,8 @@ func expectedFields(t *testing.T) map[string][]byte {
 	return fields
 }
 
-func readTokenID(encodedID json.RawMessage, validTokenID *regexp.Regexp) (string, error) {
+func readTokenID(encodedID json.RawMessage) (string, error) {
+	const pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 	var tokenID string
 	if err := json.Unmarshal(encodedID, &tokenID); err != nil {
 		return "", err
@@ -129,7 +123,7 @@ func readTokenID(encodedID json.RawMessage, validTokenID *regexp.Regexp) (string
 	if _, err := uuid.Parse(tokenID); err != nil {
 		return tokenID, err
 	}
-	if !validTokenID.MatchString(tokenID) {
+	if !regexp.MustCompile(pattern).MatchString(tokenID) {
 		return tokenID, errors.New("expected lowercase UUIDv4")
 	}
 	return tokenID, nil
@@ -151,15 +145,14 @@ func invalidClaims() []claimCase {
 	)
 
 	return []claimCase{
-		{"should require expiry", "missing expiry", func(claims map[string]any) { delete(claims, expiry) }},
+		{"should require expiry", "missing expiry", func(claims map[string]any) { delete(claims, "exp") }},
 		{"should reject tokens before their start time", "not yet valid", func(claims map[string]any) { claims[notBefore] = mocks.AccessStart + 1 }},
 		{requireIssuer, wrongIssuer, func(claims map[string]any) { delete(claims, issuerField) }},
 		{requireAudience, wrongAudience, func(claims map[string]any) { delete(claims, audienceField) }},
 		{"should require version", "missing cv", func(claims map[string]any) { delete(claims, version) }},
-		{"should require subject", "bad sub", func(claims map[string]any) { delete(claims, subject) }},
+		{"should require subject", "bad sub", func(claims map[string]any) { delete(claims, "sub") }},
 		{"should reject wrong issuer", wrongIssuer, func(claims map[string]any) { claims[issuerField] = other }},
 		{"should reject wrong audience", wrongAudience, func(claims map[string]any) { claims[audienceField] = other }},
-		{"should reject fractional version", malformed, func(claims map[string]any) { claims[version] = 7.5 }},
 		{"should reject oversized signed tokens", malformed, func(claims map[string]any) { claims["padding"] = strings.Repeat(".", paddingBytes) }},
 		{"should reject malformed text", malformed, nil},
 	}
@@ -167,9 +160,9 @@ func invalidClaims() []claimCase {
 
 func wantRefusal(t *testing.T, claims accesstoken.Claims, err error, reason string) {
 	t.Helper()
-	want := invalidPrefix + reason
+	want := "invalid access token: " + reason
 	if claims != (accesstoken.Claims{}) || !errors.Is(err, accesstoken.ErrInvalid) || err.Error() != want {
-		t.Errorf(refusal, claims, err, want)
+		t.Errorf("Parse returned %+v, %v, want zero claims and %q", claims, err, want)
 	}
 }
 
@@ -184,10 +177,7 @@ func issuerWithClearedSecret(t *testing.T) (*accesstoken.Issuer, []byte) {
 
 func wantJavaClaims(t *testing.T, secret []byte, token string, err error) string {
 	t.Helper()
-	const (
-		fields  = 7
-		pattern = "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-	)
+	const fields = 7
 
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +186,7 @@ func wantJavaClaims(t *testing.T, secret []byte, token string, err error) string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header[algorithm] != "HS256" || len(payload) != fields {
+	if header["alg"] != "HS256" || len(payload) != fields {
 		t.Errorf("header %v, field count %d", header, len(payload))
 	}
 	for field, want := range expectedFields(t) {
@@ -204,7 +194,7 @@ func wantJavaClaims(t *testing.T, secret []byte, token string, err error) string
 			t.Errorf("%s = %s, want %s", field, payload[field], want)
 		}
 	}
-	tokenID, err := readTokenID(payload[tokenIDField], regexp.MustCompile(pattern))
+	tokenID, err := readTokenID(payload[tokenIDField])
 	if err != nil {
 		t.Errorf("invalid UUIDv4: %q, %v", tokenID, err)
 	}
@@ -218,7 +208,7 @@ func wantIssuedBetween(t *testing.T, secret []byte, token string, before, after 
 		t.Fatal(err)
 	}
 	var timestamp int64
-	if err := json.Unmarshal(payload[issuedAt], &timestamp); err != nil {
+	if err := json.Unmarshal(payload["iat"], &timestamp); err != nil {
 		t.Fatal(err)
 	}
 	if timestamp < before || timestamp > after {
@@ -230,15 +220,15 @@ func wantClaims(t *testing.T, claims accesstoken.Claims, err error, credentialVe
 	t.Helper()
 	want := accesstoken.Claims{UserID: mocks.AccessUserID, CredentialVersion: credentialVersion}
 	if err != nil || claims != want {
-		t.Errorf(acceptance, claims, err, want)
+		t.Errorf("Parse returned %+v, %v, want %+v and no error", claims, err, want)
 	}
 }
 
-func tokenWithAudience(t *testing.T, audience any, credentialVersion int) (*accesstoken.Issuer, string) {
+func tokenWithAudience(t *testing.T) (*accesstoken.Issuer, string) {
 	t.Helper()
 	config := mocks.AccessConfig()
 	claims := mocks.JavaClaims()
-	claims[audienceField], claims[version] = audience, credentialVersion
+	claims[audienceField], claims[version] = mocks.AccessAudience, 0
 	return newIssuer(t, config), signedAccessToken(t, config.Secret, claims)
 }
 

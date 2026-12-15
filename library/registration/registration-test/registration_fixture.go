@@ -4,19 +4,17 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"log/slog"
-	"maps"
-	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/password"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
@@ -31,7 +29,6 @@ const (
 	ShortLink   = 2 * time.Second
 	ShortNotice = 3 * time.Second
 	LinkQueued  = "link_queued"
-	memoryKiB   = 64
 	RaceTimeout = 10 * time.Second
 	Day         = 24 * time.Hour
 
@@ -70,18 +67,16 @@ const (
 	MessageKey = "msg"
 	Info       = "INFO"
 	idKey      = "user_id"
-	constraint = "refuse_message"
 	CheckCode  = "23514"
 	ColumnCode = "42703"
 )
 
 type (
 	Input   struct{ Username, Email, Password string }
-	Line    = map[string]any
+	Line    = testlogs.Line
 	Fixture struct {
-		observer      *pgx.Conn
 		Pool          *pgxpool.Pool
-		Now           time.Time
+		Clock         *testsetup.Clock
 		Signup        signup.Config
 		Verification  verification.Config
 		Input         Input
@@ -90,24 +85,9 @@ type (
 	}
 )
 
-func Must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func WantError(t *testing.T, err, want error) {
-	t.Helper()
-	if !errors.Is(err, want) {
-		t.Fatalf("error = %v, want %v", err, want)
-	}
-}
-
 func DatabaseError(t *testing.T, err error, code string) {
 	t.Helper()
-	postgresError, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || postgresError.Code != code || (code == CheckCode && postgresError.ConstraintName != constraint) {
+	if !testlocks.HasCode(err, code) || (code == CheckCode && !testlocks.HasConstraint(err, testlocks.RejectOutboxConstraint)) {
 		t.Fatalf("database error = %v, want %s", err, code)
 	}
 }
@@ -115,26 +95,17 @@ func DatabaseError(t *testing.T, err error, code string) {
 func NewFixture(t *testing.T) *Fixture {
 	t.Helper()
 	startTime, err := time.Parse(time.RFC3339, epoch)
-	Must(t, err)
-	fixture := &Fixture{Pool: postgresstoretest.NewPool(t), Now: startTime, Input: Input{Username: "user", Email: UserEmail, Password: rand.Text()}}
-	key := randomKey(t, opaquetoken.MinKeyBytes)
-	keys := [][]byte{randomKey(t, opaquetoken.SealKeyBytes), randomKey(t, opaquetoken.SealKeyBytes)}
-	policy, err := password.NewPolicy(password.PolicyConfig{})
-	Must(t, err)
+	testlogs.Must(t, err)
+	fixture := &Fixture{Pool: postgresstoretest.NewPool(t), Clock: testsetup.NewClock(startTime), Input: Input{Username: "user", Email: UserEmail, Password: rand.Text()}}
+	key := testsetup.RandomKey(t, opaquetoken.MinKeyBytes)
+	keys := [][]byte{testsetup.RandomKey(t, opaquetoken.SealKeyBytes), testsetup.RandomKey(t, opaquetoken.SealKeyBytes)}
+	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{})
 	store := postgresstore.NewRegistrationStore(fixture.Pool)
-	logger := slog.New(slog.NewJSONHandler(&fixture.Logs, nil))
-	clock := func() time.Time { fixture.Ticks.Add(1); return fixture.Now }
+	logger := testlogs.NewJSONLogger(&fixture.Logs, slog.LevelInfo)
+	clock := func() time.Time { fixture.Ticks.Add(1); return fixture.Clock.Now() }
 	fixture.Signup = signup.Config{Store: store, TokenHashKey: key, TokenSealKeys: keys, MinDuration: time.Millisecond, Logger: logger, Now: clock}
 	fixture.Verification = verification.Config{Store: store, TokenHashKey: key, Policy: policy, Passwords: fixture.Hasher(t, password.Config{}), Logger: logger, Now: clock}
 	return fixture
-}
-
-func randomKey(t *testing.T, size int) []byte {
-	t.Helper()
-	key := make([]byte, size)
-	_, err := rand.Read(key)
-	Must(t, err)
-	return key
 }
 
 func Custom(t *testing.T) *Fixture {
@@ -150,13 +121,13 @@ func Other() Input { return Input{Username: OtherName, Email: OtherEmail, Passwo
 
 func (fixture *Fixture) Hasher(t *testing.T, config password.Config) *password.Hasher {
 	t.Helper()
-	config.Argon2MemoryKiB = memoryKiB
-	config.Argon2Time = 1
-	config.Argon2Threads = 1
+	fast := testsetup.FastPasswordConfig()
+	config.Argon2MemoryKiB = fast.Argon2MemoryKiB
+	config.Argon2Time = fast.Argon2Time
+	config.Argon2Threads = fast.Argon2Threads
 	config.MaxConcurrentHashes = Contenders
 	config.OnHashStart = func() { fixture.Hashes.Add(1) }
-	hasher, err := password.NewHasher(config)
-	Must(t, err)
+	hasher := testsetup.NewPasswordHasher(t, config)
 	fixture.Hashes.Store(0)
 	return hasher
 }
@@ -169,7 +140,7 @@ func (fixture *Fixture) NewSignup(t *testing.T, store *Store) *signup.Service {
 		config.Store = store
 	}
 	service, err := signup.NewService(config)
-	Must(t, err)
+	testlogs.Must(t, err)
 	return service
 }
 
@@ -182,12 +153,12 @@ func (fixture *Fixture) NewVerification(t *testing.T, store *Store) *verificatio
 		config.Store = store
 	}
 	service, err := verification.NewService(config)
-	Must(t, err)
+	testlogs.Must(t, err)
 	return service
 }
 
 func (fixture *Fixture) Advance(duration time.Duration) {
-	fixture.Now = fixture.Now.Add(duration)
+	fixture.Clock.Advance(duration)
 	fixture.Logs.Reset()
 	fixture.Hashes.Store(0)
 	fixture.Ticks.Store(0)
@@ -195,23 +166,7 @@ func (fixture *Fixture) Advance(duration time.Duration) {
 
 func (fixture *Fixture) Starts(t *testing.T, count int64) {
 	t.Helper()
-	if actual := fixture.Hashes.Load(); actual != count {
-		t.Fatalf("hash starts = %d, want %d", actual, count)
-	}
-}
-
-func (fixture *Fixture) Records(t *testing.T) []Line {
-	t.Helper()
-	decoder := json.NewDecoder(bytes.NewReader(fixture.Logs.Bytes()))
-	decoder.UseNumber()
-	var lines []Line
-	for decoder.More() {
-		var entry Line
-		Must(t, decoder.Decode(&entry))
-		delete(entry, "time")
-		lines = append(lines, entry)
-	}
-	return lines
+	testlogs.WantHashStarts(t, fixture.Hashes.Load(), count)
 }
 
 func number(count int64) json.Number { return json.Number(strconv.FormatInt(count, 10)) }
@@ -237,16 +192,6 @@ func Purged(count int64) Line {
 
 func (fixture *Fixture) Expect(t *testing.T, want ...Line) {
 	t.Helper()
-	actual := fixture.Records(t)
-	for _, line := range want {
-		index := slices.IndexFunc(actual, func(entry Line) bool { return maps.Equal(entry, line) })
-		if index < 0 {
-			t.Fatalf("missing log %v in %v", line, actual)
-		}
-		actual = slices.Delete(actual, index, index+1)
-	}
-	if len(actual) != 0 {
-		t.Fatalf("unexpected logs: %v", actual)
-	}
+	testlogs.WantLines(t, fixture.Logs.Bytes(), testlogs.AnyOrder, want...)
 	fixture.Logs.Reset()
 }

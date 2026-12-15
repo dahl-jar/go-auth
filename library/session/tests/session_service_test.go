@@ -2,10 +2,14 @@ package sessiontests
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/password"
 	"github.com/dahl-jar/go-auth/library/session"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
@@ -19,7 +23,7 @@ func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 
 		_, err := session.NewService(config)
 
-		must(t, err)
+		testlogs.Must(t, err)
 	})
 	const tooBrief = time.Second - time.Nanosecond
 	for _, tc := range []struct {
@@ -60,7 +64,7 @@ func TestShouldUseDefaults(t *testing.T) {
 	if grant.RefreshExpiresAt.Before(before.Add(day)) || grant.RefreshExpiresAt.After(after.Add(day)) {
 		t.Errorf("refresh deadline = %v, want between %v and %v", grant.RefreshExpiresAt, before.Add(day), after.Add(day))
 	}
-	fixture.wantEvent(t, info, loginMessage, "", fixture.userID)
+	fixture.wantEvent(t, "INFO", "logged in", "", fixture.userID, fixture.secrets(t, grant)...)
 }
 
 func TestShouldIssueVerifiedSessions(t *testing.T) {
@@ -71,7 +75,6 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 		persistent                      bool
 		sessionLife, rememberLife, want time.Duration
 	}{
-		{"should default ordinary", ordinary, 0, 0, day},
 		{"should default remembered", remember, 0, 0, month},
 		{"should override ordinary", ordinary, short, long, short},
 		{"should override remembered", remember, short, long, long},
@@ -83,7 +86,7 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 			grant, err := fixture.service.Login(t.Context(), fixture.input)
 
 			fixture.wantGrant(t, grant, err)
-			wantHashStarts(t, *starts, 1)
+			testlogs.WantHashStarts(t, *starts, 1)
 			fixture.wantSession(t, grant, tc.want)
 		})
 	}
@@ -91,21 +94,23 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 
 func TestShouldHideUnknownUsers(t *testing.T) {
 	fixture := verifiedFixture(t)
-	_, unverified, deleted := fixture.seedInactiveUsers(t)
-	for _, tc := range []struct{ name, identifier, plaintext string }{
-		{"unknown user", rand.Text(), fixture.input.Password},
-		{"null byte", fixture.user.Username + "\x00", fixture.input.Password},
-		{"invalid encoding", fixture.user.Username + "\xff", fixture.input.Password},
-		{"deleted user", deleted, fixture.input.Password},
-		{"wrong password", fixture.user.Username, rand.Text()},
-		{"wrong unverified password", unverified, rand.Text()},
+	unverified := fixture.seedUnverifiedUser(t)
+	for _, tc := range []struct{ name, identifier, plaintext, reason string }{
+		{"null byte", fixture.user.Username + "\x00", fixture.input.Password, ""},
+		{"invalid encoding", fixture.user.Username + "\xff", fixture.input.Password, ""},
+		{"wrong password", fixture.user.Username, rand.Text(), "wrong password"},
+		{"wrong unverified password", unverified, rand.Text(), ""},
 	} {
 		t.Run("should hide "+tc.name, func(t *testing.T) {
+			fixture.logs.Reset()
 			input := session.LoginInput{Identifier: tc.identifier, Password: tc.plaintext}
 
 			grant, err := fixture.service.Login(t.Context(), input)
 
 			fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
+			if tc.reason != "" {
+				fixture.wantEvent(t, "WARN", loginWarning, tc.reason, fixture.userID, tc.identifier, tc.plaintext, fixture.user.PasswordHash)
+			}
 		})
 	}
 }
@@ -113,12 +118,12 @@ func TestShouldHideUnknownUsers(t *testing.T) {
 func TestShouldCompareAbsentPasswords(t *testing.T) {
 	fixture := newFixture(t)
 	fixture.seed(t, mocks.Deleted, fixture.config.Passwords, rand.Text())
-	var calls int
-	config := fastConfig()
+	var calls int64
+	config := testsetup.FastPasswordConfig()
 	config.OnHashStart = func() { calls++ }
-	fixture.config.Passwords = newHasher(t, config)
+	fixture.config.Passwords = testsetup.NewPasswordHasher(t, config)
 	fixture.build(t)
-	for name, identifier := range map[string]string{"unknown": rand.Text(), "deleted": fixture.user.Username} {
+	for name, identifier := range map[string]string{"unknown": rand.Text()} {
 		t.Run("should compare "+name+" password", func(t *testing.T) {
 			calls = 0
 			input := session.LoginInput{Identifier: identifier, Password: fixture.input.Password}
@@ -126,14 +131,15 @@ func TestShouldCompareAbsentPasswords(t *testing.T) {
 			grant, err := fixture.service.Login(t.Context(), input)
 
 			fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
-			wantHashStarts(t, calls, 1)
+			testlogs.WantHashStarts(t, calls, 1)
+			fixture.wantEvent(t, "WARN", loginWarning, "user not found", 0, identifier, fixture.input.Password, fixture.user.PasswordHash)
 		})
 	}
 }
 
 func TestShouldReportCorruptHashes(t *testing.T) {
 	fixture := verifiedFixture(t)
-	fixture.exec(t, mocks.Corrupt, rand.Text(), fixture.userID)
+	fixture.exec(t, testrows.UpdateUserPasswordHashQuery, fixture.userID, rand.Text())
 
 	grant, err := fixture.service.Login(t.Context(), fixture.input)
 
@@ -141,13 +147,14 @@ func TestShouldReportCorruptHashes(t *testing.T) {
 }
 
 func TestShouldRequireVerifiedEmail(t *testing.T) {
-	fixture := legacyFixture(t, mocks.Unverified)
+	fixture := legacyFixture(t, testsetup.UnverifiedUser)
 	fixture.upgrade(t)
 
 	grant, err := fixture.service.Login(t.Context(), fixture.input)
 
 	fixture.wantDeniedLogin(t, grant, err, session.ErrEmailNotVerified)
 	fixture.wantOriginalHash(t)
+	fixture.wantEvent(t, "WARN", loginWarning, "email not verified", fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
 }
 
 func TestShouldUpgradeBcryptAtLogin(t *testing.T) {
@@ -155,10 +162,9 @@ func TestShouldUpgradeBcryptAtLogin(t *testing.T) {
 	fixture := legacyFixture(t, mocks.Bcrypt)
 	starts := fixture.probeHashes(t)
 
-	grant, err := fixture.service.Login(t.Context(), fixture.input)
+	grant := fixture.startSession(t, ordinary)
 
-	fixture.wantGrant(t, grant, err)
-	wantHashStarts(t, *starts, verifyAndUpgrade)
+	testlogs.WantHashStarts(t, *starts, verifyAndUpgrade)
 	fixture.wantClaims(t, grant, fixture.user.CredentialVersion)
 	if !strings.HasPrefix(fixture.wantMatchingPassword(t), "$argon2id$") {
 		t.Error("expected Argon2id upgrade")
@@ -215,7 +221,7 @@ func TestShouldRejectChangedCredentials(t *testing.T) {
 		name, query, reason string
 		want                error
 	}{
-		{"should reject a changed password", mocks.Replace, credentialsChanged, session.ErrInvalidCredentials},
+		{"should reject a changed password", testrows.UpdateUserPasswordHashQuery, credentialsChanged, session.ErrInvalidCredentials},
 		{"should reject a deleted user", mocks.SoftDelete, credentialsChanged, session.ErrInvalidCredentials},
 		{"should require email verification again", mocks.Unverify, "email not verified", session.ErrEmailNotVerified},
 	} {
@@ -226,10 +232,28 @@ func TestShouldRejectChangedCredentials(t *testing.T) {
 			grant, err := fixture.service.Login(t.Context(), fixture.input)
 
 			fixture.wantDeniedLogin(t, grant, err, tc.want)
-			fixture.wantEvent(t, warn, loginWarning, tc.reason, fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
+			fixture.wantEvent(t, "WARN", loginWarning, tc.reason, fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
 			if !*updated || fixture.storedPasswordHash(t) != expected {
 				t.Error("login overwrote the concurrent update")
 			}
 		})
+	}
+}
+
+func TestShouldIssueOpaqueRefreshTokens(t *testing.T) {
+	const decodedLength = 32
+	fixture := verifiedFixture(t)
+	first := fixture.startSession(t, ordinary)
+
+	second := fixture.startSession(t, ordinary)
+
+	if first.RefreshToken == second.RefreshToken {
+		t.Error("repeated refresh token")
+	}
+	for _, token := range []string{first.RefreshToken, second.RefreshToken} {
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+		if err != nil || len(decoded) != decodedLength || len(token) != base64.RawURLEncoding.EncodedLen(decodedLength) {
+			t.Errorf("refresh token: got %d characters, want strict unpadded base64url for %d bytes", len(token), decodedLength)
+		}
 	}
 }

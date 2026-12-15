@@ -1,12 +1,11 @@
 package postgresstoretests
 
 import (
-	"errors"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
@@ -30,7 +29,7 @@ func TestShouldUpgradeSchema(t *testing.T) {
 			}
 		}
 
-		check(t, err)
+		testlogs.Must(t, err)
 		wantEmail(t, pool, mocks.RegistrationEmail)
 		wantNoEmail(t, pool, mocks.MixedEmail)
 		upgradedCatalog := catalog(t, pool)
@@ -44,8 +43,7 @@ func TestShouldUpgradeSchema(t *testing.T) {
 
 		_, err := pool.Exec(t.Context(), script)
 
-		postgresError, ok := errors.AsType[*pgconn.PgError](err)
-		if !ok || postgresError.Code != mocks.DuplicateKey {
+		if !testlocks.HasCode(err, mocks.DuplicateKey) {
 			t.Fatalf("expected unique violation, got %v", err)
 		}
 		wantEmail(t, pool, mocks.MixedEmail)

@@ -4,22 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
 	"github.com/dahl-jar/go-auth/library/credentials/change"
 	"github.com/dahl-jar/go-auth/library/credentials/reset"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/password"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
@@ -36,7 +34,7 @@ type Fixture struct {
 	Change                change.Config
 	Session               session.Config
 	Sessions              *session.Service
-	Now                   time.Time
+	Clock                 *testsetup.Clock
 	Logs                  bytes.Buffer
 	Starts                atomic.Int64
 	UserID, OtherID       int64
@@ -50,55 +48,42 @@ const (
 	OwnerEmail       = "user@example.com"
 	OtherEmail       = "other@example.com"
 	InitialVersion   = 7
-	memoryKiB        = 64
 	concurrentHashes = 2
 	overBcryptLimit  = 73
 )
 
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func key(t *testing.T) []byte {
-	t.Helper()
-	secret := make([]byte, opaquetoken.SealKeyBytes)
-	_, err := rand.Read(secret)
-	must(t, err)
-	return secret
-}
-
 func hasher(t *testing.T, start func(), bcrypt bool) *password.Hasher {
 	t.Helper()
-	passwords, err := password.NewHasher(password.Config{
-		Argon2MemoryKiB: memoryKiB, Argon2Time: 1, Argon2Threads: 1,
-		MaxConcurrentHashes: concurrentHashes, OnHashStart: start, WriteBcrypt: bcrypt,
-	})
-	must(t, err)
-	return passwords
+	config := testsetup.FastPasswordConfig()
+	config.MaxConcurrentHashes = concurrentHashes
+	config.OnHashStart = start
+	config.WriteBcrypt = bcrypt
+	return testsetup.NewPasswordHasher(t, config)
 }
 
 func NewFixture(t *testing.T) *Fixture {
 	t.Helper()
 	now, err := time.Parse(time.RFC3339Nano, epoch)
-	must(t, err)
-	fixture := &Fixture{Pool: postgresstoretest.NewPool(t), Now: now, HashKey: key(t), SealKeys: [][]byte{key(t)}, Old: rand.Text(), New: rand.Text()}
+	testlogs.Must(t, err)
+	fixture := &Fixture{
+		Pool:     postgresstoretest.NewPool(t),
+		Clock:    testsetup.NewClock(now),
+		HashKey:  testsetup.RandomKey(t, opaquetoken.SealKeyBytes),
+		SealKeys: [][]byte{testsetup.RandomKey(t, opaquetoken.SealKeyBytes)},
+		Old:      rand.Text(),
+		New:      rand.Text(),
+	}
 	fixture.Store = Wrap(postgresstore.NewCredentialStore(fixture.Pool))
-	clock := func() time.Time { return fixture.Now }
-	logger := slog.New(slog.NewJSONHandler(&fixture.Logs, nil))
+	logger := testlogs.NewJSONLogger(&fixture.Logs, slog.LevelInfo)
 	passwords := hasher(t, fixture.startHash, false)
 	fixture.Starts.Store(0)
-	policy, err := password.NewPolicy(password.PolicyConfig{})
-	must(t, err)
-	fixture.Reset = reset.Config{Store: fixture.Store, Passwords: passwords, Policy: policy, TokenHashKey: slices.Clone(fixture.HashKey), TokenSealKeys: [][]byte{slices.Clone(fixture.SealKeys[0])}, Now: clock, Logger: logger, MinDuration: time.Millisecond}
-	fixture.Change = change.Config{Store: fixture.Store, Passwords: passwords, Policy: policy, TokenHashKey: slices.Clone(fixture.HashKey), Now: clock, Logger: logger}
-	issuer, err := accesstoken.NewIssuer(accesstoken.Config{Secret: key(t), Issuer: rand.Text(), Audience: rand.Text(), Lifetime: time.Hour, Now: clock})
-	must(t, err)
-	fixture.Session = session.Config{Store: postgresstore.New(fixture.Pool), Passwords: hasher(t, nil, false), TokenHashKey: slices.Clone(fixture.HashKey), AccessTokens: issuer, Now: clock, Logger: slog.New(slog.DiscardHandler)}
-	fixture.Sessions, err = session.NewService(fixture.Session)
-	must(t, err)
+	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{})
+	fixture.Reset = reset.Config{Store: fixture.Store, Passwords: passwords, Policy: policy, TokenHashKey: slices.Clone(fixture.HashKey), TokenSealKeys: [][]byte{slices.Clone(fixture.SealKeys[0])}, Now: fixture.Clock.Now, Logger: logger, MinDuration: time.Millisecond}
+	fixture.Change = change.Config{Store: fixture.Store, Passwords: passwords, Policy: policy, TokenHashKey: slices.Clone(fixture.HashKey), Now: fixture.Clock.Now, Logger: logger}
+	fixture.Session = testsetup.NewSessionConfig(t, fixture.Pool, fixture.Clock.Now)
+	fixture.Session.Passwords = hasher(t, nil, false)
+	fixture.Session.TokenHashKey = slices.Clone(fixture.HashKey)
+	fixture.Sessions = testsetup.NewSessionService(t, fixture.Session)
 	return fixture
 }
 
@@ -107,9 +92,9 @@ func (fixture *Fixture) startHash() { fixture.Starts.Add(1) }
 func (fixture *Fixture) Seed(t *testing.T) {
 	t.Helper()
 	insert := func(username, email string) int64 {
-		hash, err := fixture.Session.Passwords.Hash(t.Context(), fixture.Old)
-		must(t, err)
-		return postgresstoretest.InsertUser(t, fixture.Pool, postgresstoretest.User{Username: username, Email: email, PasswordHash: hash, EmailVerified: true, CredentialVersion: InitialVersion})
+		return testsetup.SeedHashedUser(t, fixture.Pool, fixture.Session.Passwords, fixture.Old, func(hash string) postgresstoretest.User {
+			return postgresstoretest.User{Username: username, Email: email, PasswordHash: hash, EmailVerified: true, CredentialVersion: InitialVersion}
+		}).ID
 	}
 	fixture.UserID = insert(OwnerName, OwnerEmail)
 	fixture.OtherID = insert("otherUser", OtherEmail)
@@ -121,7 +106,7 @@ func (fixture *Fixture) Seed(t *testing.T) {
 func (fixture *Fixture) login(t *testing.T, email, secret string, userID int64) session.Grant {
 	t.Helper()
 	grant, err := fixture.Sessions.Login(t.Context(), session.LoginInput{Identifier: email, Password: secret})
-	must(t, err)
+	testlogs.Must(t, err)
 	if grant.UserID != userID {
 		t.Fatal("login returned another account")
 	}
@@ -130,7 +115,7 @@ func (fixture *Fixture) login(t *testing.T, email, secret string, userID int64) 
 
 func (fixture *Fixture) Link(t *testing.T, email string) string {
 	t.Helper()
-	must(t, fixture.ResetService(t).Request(t.Context(), email))
+	testlogs.Must(t, fixture.ResetService(t).Request(t.Context(), email))
 	token := fixture.openLink(t, email, fixture.Read(t))
 	fixture.Logs.Reset()
 	fixture.Starts.Store(0)
@@ -147,46 +132,22 @@ func (fixture *Fixture) Prepare(t *testing.T) Snapshot {
 	return fixture.Read(t)
 }
 
-func (fixture *Fixture) WantLog(t *testing.T, lines ...map[string]any) {
+func (fixture *Fixture) WantLog(t *testing.T, lines ...testlogs.Line) {
 	t.Helper()
-	expected, err := json.Marshal(lines)
-	must(t, err)
-	var remaining []map[string]any
-	must(t, json.Unmarshal(expected, &remaining))
-	decoder := json.NewDecoder(bytes.NewReader(fixture.Logs.Bytes()))
-	for decoder.More() {
-		var record map[string]any
-		must(t, decoder.Decode(&record))
-		delete(record, "time")
-		index := slices.IndexFunc(remaining, func(line map[string]any) bool { return reflect.DeepEqual(record, line) })
-		if index < 0 {
-			t.Fatal("unexpected log record or fields")
-		}
-		remaining = slices.Delete(remaining, index, index+1)
-	}
-	if len(remaining) != 0 {
-		t.Fatalf("missing %d log records", len(remaining))
-	}
-}
-
-func WantError(t *testing.T, err, want error) {
-	t.Helper()
-	if !errors.Is(err, want) || !errors.Is(want, err) || (err != nil && err.Error() != want.Error()) {
-		t.Fatalf("error = %v, want %v", err, want)
-	}
+	testlogs.WantLines(t, fixture.Logs.Bytes(), testlogs.AnyOrder, lines...)
 }
 
 func (fixture *Fixture) ResetService(t *testing.T) *reset.Service {
 	t.Helper()
 	service, err := reset.NewService(fixture.Reset)
-	must(t, err)
+	testlogs.Must(t, err)
 	return service
 }
 
 func (fixture *Fixture) ChangeService(t *testing.T) *change.Service {
 	t.Helper()
 	service, err := change.NewService(fixture.Change)
-	must(t, err)
+	testlogs.Must(t, err)
 	return service
 }
 
@@ -206,8 +167,7 @@ func (fixture *Fixture) PasswordCase(t *testing.T, kind string) (string, error) 
 	default:
 		t.Fatalf("unknown password case %q", kind)
 	}
-	policy, err := password.NewPolicy(config)
-	must(t, err)
+	policy := testsetup.NewPasswordPolicy(t, config)
 	fixture.Reset.Policy, fixture.Change.Policy = policy, policy
 	passwords := hasher(t, fixture.startHash, kind == "bcrypt")
 	fixture.Reset.Passwords, fixture.Change.Passwords = passwords, passwords
@@ -223,31 +183,8 @@ func (fixture *Fixture) Pause(before, locked, after func(context.Context) error)
 	fixture.Store.before, fixture.Store.locked, fixture.Store.after = before, locked, after
 }
 
-func (fixture *Fixture) WaitForLock(t *testing.T, ctx context.Context, done <-chan error) {
-	t.Helper()
-	observer, err := pgx.ConnectConfig(ctx, fixture.Pool.Config().ConnConfig)
-	must(t, err)
-	defer func() { must(t, observer.Close(context.WithoutCancel(ctx))) }()
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case err := <-done:
-			t.Fatalf("operation completed before lock wait: %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-ticker.C:
-			var blocked bool
-			must(t, observer.QueryRow(ctx, ReadWait).Scan(&blocked))
-			if blocked {
-				return
-			}
-		}
-	}
-}
-
 func (fixture *Fixture) WantRefusal(t *testing.T, before Snapshot, err, want error, attempts int) {
 	t.Helper()
-	WantError(t, err, want)
+	testlogs.WantError(t, err, want)
 	fixture.WantUnchanged(t, before, attempts)
 }

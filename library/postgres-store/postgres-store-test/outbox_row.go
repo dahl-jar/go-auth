@@ -1,6 +1,7 @@
 package postgresstoretest
 
 import (
+	"context"
 	_ "embed"
 	"log/slog"
 	"testing"
@@ -50,7 +51,12 @@ func TryInsertOutboxRow(tb testing.TB, pool *pgxpool.Pool, row OutboxRow) (int64
 
 func ReadOutboxRows(tb testing.TB, pool *pgxpool.Pool) []OutboxRow {
 	tb.Helper()
-	rows, err := pool.Query(tb.Context(), readOutboxRows)
+	return ReadOutboxRowsContext(tb, tb.Context(), pool)
+}
+
+func ReadOutboxRowsContext(tb testing.TB, ctx context.Context, pool *pgxpool.Pool) []OutboxRow {
+	tb.Helper()
+	rows, err := pool.Query(ctx, readOutboxRows)
 	if err != nil {
 		tb.Fatal(err)
 	}

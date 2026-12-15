@@ -1,7 +1,6 @@
 package postgresstoretests
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -11,6 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
@@ -27,27 +29,26 @@ func (fixture registrationFixture) addLink(t *testing.T, digest string, verifica
 	fixture.execute(t, mocks.SeedVerificationToken, verificationLink.email, digest, verificationLink.issued, verificationLink.expires)
 }
 
-func (fixture registrationFixture) readLink(digest string) (link, error) {
-	var verificationLink link
-	row := fixture.pool.QueryRow(fixture.ctx, mocks.ReadVerificationToken, digest)
-	err := row.Scan(&verificationLink.email, &verificationLink.issued, &verificationLink.expires, &verificationLink.attempts)
-	return verificationLink, err
-}
-
 func (fixture registrationFixture) wantLink(t *testing.T, digest string, expected link) {
 	t.Helper()
-	verificationLink, err := fixture.readLink(digest)
-	check(t, err)
-	if verificationLink.email != expected.email || !verificationLink.issued.Equal(expected.issued) || !verificationLink.expires.Equal(expected.expires) || verificationLink.attempts != expected.attempts {
-		t.Fatal("unexpected verification state")
+	wantRow := testrows.VerificationTokenRow{Email: expected.email, Digest: digest, Issued: expected.issued, Expires: expected.expires, Attempts: expected.attempts}
+	for _, row := range testrows.ReadVerificationTokens(t, fixture.ctx, fixture.pool) {
+		if row.Digest == digest {
+			if !testrows.EqualVerificationTokenRow(row, wantRow) {
+				t.Fatal("unexpected verification state")
+			}
+			return
+		}
 	}
+	t.Fatal("unexpected verification state")
 }
 
 func (fixture registrationFixture) wantNoLink(t *testing.T, digest string) {
 	t.Helper()
-	_, err := fixture.readLink(digest)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatal("expected no verification token")
+	for _, row := range testrows.ReadVerificationTokens(t, fixture.ctx, fixture.pool) {
+		if row.Digest == digest {
+			t.Fatal("expected no verification token")
+		}
 	}
 }
 
@@ -82,24 +83,22 @@ func (fixture registrationFixture) wantOneMessage(t *testing.T, want postgressto
 		t.Fatalf("got %d messages, want one", len(rows))
 	}
 	storedMessage := rows[0]
-	if storedMessage.ID <= 0 || (want.ID != 0 && storedMessage.ID != want.ID) || storedMessage.Kind != want.Kind || storedMessage.Recipient != want.Recipient || storedMessage.AttemptCount != 0 || !sameTimes(storedMessage, want) {
+	if storedMessage.ID <= 0 || (want.ID != 0 && storedMessage.ID != want.ID) {
 		t.Fatal("unexpected registration message")
 	}
-	fixture.wantPayload(t, storedMessage, want)
+	want.ID = storedMessage.ID
+	if !testrows.EqualOutboxRow(storedMessage, want) {
+		t.Fatal("unexpected registration message")
+	}
+	fixture.wantPayload(t, storedMessage)
 }
 
-func (fixture registrationFixture) wantPayload(t *testing.T, storedMessage, want postgresstoretest.OutboxRow) {
+func (fixture registrationFixture) wantPayload(t *testing.T, storedMessage postgresstoretest.OutboxRow) {
 	t.Helper()
-	if (storedMessage.SealedToken == nil) != (want.SealedToken == nil) || !bytes.Equal(storedMessage.SealedToken, want.SealedToken) {
-		t.Fatal("unexpected sealed token")
-	}
 	if storedMessage.Kind != outbox.KindEmailVerification {
 		return
 	}
-	message := registrationMessage(storedMessage)
-	rawLink, err := fixture.sealer.Open(storedMessage.SealedToken, message.TokenBinding())
-	check(t, err)
-	if rawLink != mocks.RawLink {
+	if testrows.OpenOutboxToken(t, fixture.sealer, storedMessage) != mocks.RawLink {
 		t.Fatal("unexpected verification link")
 	}
 }
@@ -111,15 +110,15 @@ func (fixture registrationFixture) insertFirstVerification(ctx context.Context, 
 	return transaction.InsertVerification(ctx, mocks.RegistrationEmail, mocks.FirstDigest, fixture.now, fixture.now.Add(mocks.LinkLifetime))
 }
 
-func requireVerification(ctx context.Context, transaction registration.Tx, email string) (*registration.StoredVerification, error) {
-	if err := requireMissingEmail(ctx, transaction, email); err != nil {
+func requireVerification(ctx context.Context, transaction registration.Tx) (*registration.StoredVerification, error) {
+	if err := requireMissingEmail(ctx, transaction, mocks.RegistrationEmail); err != nil {
 		return nil, err
 	}
 	locked, err := transaction.LockVerification(ctx, mocks.FirstDigest)
 	if err != nil {
 		return nil, err
 	}
-	if locked == nil || locked.Email != email {
+	if locked == nil || locked.Email != mocks.RegistrationEmail {
 		return nil, errors.New("missing verification")
 	}
 	return locked, nil
@@ -127,8 +126,7 @@ func requireVerification(ctx context.Context, transaction registration.Tx, email
 
 func wantConstraint(t *testing.T, err error, name string) {
 	t.Helper()
-	postgresError, ok := errors.AsType[*pgconn.PgError](err)
-	if !ok || postgresError.Code != mocks.CheckViolation || postgresError.ConstraintName != name {
+	if !testlocks.HasCode(err, mocks.CheckViolation) || !testlocks.HasConstraint(err, name) {
 		t.Fatalf("expected violation of %s, got %v", name, err)
 	}
 }
@@ -137,7 +135,7 @@ func (fixture registrationFixture) mark(t *testing.T, count int) {
 	t.Helper()
 	for range count {
 		verificationLink, err := fixture.store.MarkAttempt(fixture.ctx, mocks.FirstDigest, attemptLimit)
-		check(t, err)
+		testlogs.Must(t, err)
 		if verificationLink == nil {
 			t.Fatal("missing attempt")
 		}
@@ -164,18 +162,9 @@ func runInterruptedTransaction(ctx context.Context, store verification.Store, wo
 	return nil, store.InTransaction(ctx, work)
 }
 
-func (fixture registrationFixture) requireOnlyOldestLink(t *testing.T) {
-	t.Helper()
-	fixture.expiredLinks(t)
-	blocker := fixture.lockOldest(t)
-	previous, err := fixture.store.DeleteExpiredVerifications(fixture.ctx, fixture.now, 2)
-	wantPurge(t, previous, err, 2)
-	check(t, blocker.Rollback(fixture.ctx))
-}
-
 func wantPurge(t *testing.T, count int64, err error, want int64) {
 	t.Helper()
-	check(t, err)
+	testlogs.Must(t, err)
 	if count != want {
 		t.Fatalf("deleted %d links, want %d", count, want)
 	}
@@ -193,23 +182,22 @@ func (fixture registrationFixture) expiredLinks(t *testing.T) []link {
 	return links
 }
 
-func (fixture registrationFixture) lockOldest(t *testing.T) pgx.Tx {
+func (fixture registrationFixture) lockOldest(t *testing.T) {
 	t.Helper()
 	blocker := fixture.blocker(t)
 	t.Cleanup(func() { rollback(t, fixture.ctx, blocker) })
 	_, err := blocker.Exec(fixture.ctx, mocks.ProbeVerificationToken, mocks.FirstDigest)
-	check(t, err)
+	testlogs.Must(t, err)
 	fixture.limitWait(t)
-	return blocker
 }
 
 type attemptCase struct {
-	expired, unknown, owner, deleted, other bool
-	name                                    string
-	prior, want, limit                      int
+	expired, owner, deleted, other bool
+	name                           string
+	prior, want, limit             int
 }
 
-func (fixture registrationFixture) seedAttempt(t *testing.T, tc attemptCase) (link, string, int) {
+func (fixture registrationFixture) seedAttempt(t *testing.T, tc attemptCase) (link, int) {
 	t.Helper()
 	if tc.owner {
 		user := verifiedAccount()
@@ -228,17 +216,13 @@ func (fixture registrationFixture) seedAttempt(t *testing.T, tc attemptCase) (li
 		fixture.addLink(t, mocks.NextDigest, verificationLink)
 	}
 	fixture.mark(t, tc.prior)
-	digest := mocks.FirstDigest
-	if tc.unknown {
-		digest = mocks.UnknownDigest
-	}
 	limit := cmp.Or(tc.limit, attemptLimit)
-	return verificationLink, digest, limit
+	return verificationLink, limit
 }
 
 func (fixture registrationFixture) wantAttempt(t *testing.T, tc attemptCase, verificationLink link, storedVerification *registration.StoredVerification) {
 	t.Helper()
-	if tc.unknown || tc.owner {
+	if tc.owner {
 		if storedVerification != nil {
 			t.Fatal("unexpected verification for ineligible digest")
 		}

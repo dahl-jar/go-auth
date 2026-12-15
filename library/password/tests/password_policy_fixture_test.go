@@ -5,18 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dahl-jar/go-auth/library/password"
 	"github.com/dahl-jar/go-auth/library/password/tests/mocks"
 )
-
-func newPolicy(t *testing.T, config password.PolicyConfig) *password.Policy {
-	t.Helper()
-	policy, err := password.NewPolicy(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return policy
-}
 
 type policyCase struct {
 	name  string

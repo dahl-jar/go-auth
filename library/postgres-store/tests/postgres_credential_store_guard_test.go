@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
@@ -14,12 +15,7 @@ func TestShouldRejectUninitializedCredentialStore(t *testing.T) {
 	for name, store := range map[string]*postgresstore.CredentialStore{"nil": nil, "zero": {}} {
 		t.Run("should reject work for "+name+" canceled", func(t *testing.T) {
 			ctx := canceled(t.Context())
-			var result credentialWork
-
-			result.owner, result.lookupError = store.UserByID(ctx, mocks.MissingID)
-			result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
-			result.count, result.purgeError = store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
-			result.transactionError = store.InTransaction(ctx, result.countCallback)
+			result := runCredentialWork(ctx, store)
 
 			wantRejectedWork(t, result, wantUninitialized)
 		})
@@ -30,18 +26,25 @@ func TestShouldSkipUnavailableCredentialWork(t *testing.T) {
 	t.Run("should skip work for canceled", func(t *testing.T) {
 		fixture := newCredentialFixture(t)
 		ctx := canceled(fixture.accounts.ctx)
-		var result credentialWork
 
-		result.owner, result.lookupError = fixture.store.UserByID(ctx, mocks.MissingID)
-		result.token, result.attemptError = fixture.store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
-		result.count, result.purgeError = fixture.store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
-		result.transactionError = fixture.store.InTransaction(ctx, result.countCallback)
+		result := runCredentialWork(ctx, fixture.store)
 
 		wantRejectedWork(t, result, func(t *testing.T, err error) {
 			t.Helper()
-			wantCredentialFailure(t, err, context.Canceled)
+			testlogs.WantError(t, err, context.Canceled)
 		})
 	})
+}
+
+func runCredentialWork(ctx context.Context, store *postgresstore.CredentialStore) credentialWork {
+	var result credentialWork
+
+	result.owner, result.lookupError = store.UserByID(ctx, mocks.MissingID)
+	result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
+	result.count, result.purgeError = store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
+	result.transactionError = store.InTransaction(ctx, result.countCallback)
+
+	return result
 }
 
 type credentialWork struct {
@@ -86,8 +89,8 @@ func TestShouldReturnCredentialReadErrors(t *testing.T) {
 	link := fixture.firstLink()
 	fixture.seedLinks(t, link)
 
-	err := fixture.withOwner(ctx, func(transaction credentials.Tx) error {
-		wantDatabaseError(t, link.insert(ctx, transaction), mocks.DuplicateKey)
+	err := fixture.withOwner(func(transaction credentials.Tx) error {
+		wantDatabaseError(t, transaction.InsertResetToken(ctx, link.userID, link.digest, link.mailID, link.issued, link.expires), mocks.DuplicateKey)
 		emailOwner, err := transaction.LockUserByEmail(ctx, fixture.user.email)
 		wantDatabaseError(t, err, mocks.AbortedTransaction)
 		owner, err := transaction.LockUserByID(ctx, fixture.userID)
@@ -110,14 +113,14 @@ func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 	ctx := fixture.accounts.ctx
 	first, prior, foreign := fixture.links()
 	mailbox := outboxFixture{pool: fixture.accounts.pool}
-	reset := mailbox.seed(t, fixture.mail(outbox.KindPasswordReset, fixture.user.email))
+	reset := mailbox.seed(t, fixture.mail(outbox.KindPasswordReset))
 	first.mailID = reset.ID
 	fixture.seedLinks(t, first, prior, foreign)
 	sessions := fixture.sessions(t)
-	notice := fixture.mail(outbox.KindPasswordChanged, fixture.user.email)
+	notice := fixture.mail(outbox.KindPasswordChanged)
 
 	err := fixture.store.InTransaction(ctx, func(transaction credentials.Tx) error {
-		if err := fixture.replace(ctx, transaction); err != nil {
+		if err := fixture.replace(transaction); err != nil {
 			return err
 		}
 		_, err := transaction.Enqueue(ctx, registrationMessage(notice), []byte{}, notice.CreatedAt)
@@ -128,5 +131,5 @@ func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 	fixture.wantAccounts(t)
 	fixture.wantSessions(t, sessions, mocks.Version)
 	fixture.wantLinks(t, first, prior, foreign)
-	fixture.wantMail(t, reset)
+	mailbox.wantRows(t, reset)
 }

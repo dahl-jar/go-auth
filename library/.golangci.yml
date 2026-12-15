@@ -8,6 +8,7 @@ linters:
     - contextcheck
     - errorlint
     - exhaustive
+    - forbidigo
     - gosec
     - misspell
     - nilerr
@@ -19,11 +20,33 @@ linters:
     - thelper
     - tparallel
     - unconvert
+    - unparam
     - usestdlibvars
     - wastedassign
   settings:
     errcheck:
       check-type-assertions: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^opaquetoken\.NewSealer$
+          pkg: ^github\.com/dahl-jar/go-auth/library/opaque-token$
+          msg: use testsetup.NewTokenSealer or testsetup.NewRandomTokenSealer
+        - pattern: ^password\.NewHasher$
+          pkg: ^github\.com/dahl-jar/go-auth/library/password$
+          msg: use testsetup.NewPasswordHasher
+        - pattern: ^password\.NewPolicy$
+          pkg: ^github\.com/dahl-jar/go-auth/library/password$
+          msg: use testsetup.NewPasswordPolicy
+        - pattern: ^slog\.NewJSONHandler$
+          pkg: ^log/slog$
+          msg: use testlogs.NewJSONLogger
+        - pattern: ^pgconn\.PgError$
+          pkg: ^github\.com/jackc/pgx/v5/pgconn$
+          msg: use testlocks.HasCode or testlocks.HasConstraint
+        - pattern: ^session\.NewService$
+          pkg: ^github\.com/dahl-jar/go-auth/library/session$
+          msg: use testsetup.NewSessionService
     gosec:
       excludes: [G104]
     revive:
@@ -41,6 +64,28 @@ linters:
       - path: opaque-token/token_sealer\.go
         linters: [gosec]
         text: G407
+      - path-except: (_test\.go$|(^|/)tests/|(^|/)[^/]+-test/)
+        linters:
+          - forbidigo
+      - path: ^internal/
+        linters:
+          - forbidigo
+      - path: ^opaque-token/tests/
+        linters:
+          - forbidigo
+        text: testsetup\.NewTokenSealer
+      - path: ^password/tests/
+        linters:
+          - forbidigo
+        text: testsetup\.NewPassword(Hasher|Policy)
+      - path: ^postgres-store/tests/postgres_registration_store_verification_fixture_test\.go$
+        linters:
+          - forbidigo
+        text: testlocks\.HasCode
+      - path: ^session/tests/
+        linters:
+          - forbidigo
+        text: testsetup\.NewSessionService
 formatters:
   enable: [gofumpt, goimports]
   settings:

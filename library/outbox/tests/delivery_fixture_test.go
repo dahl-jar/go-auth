@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"math"
 	"sync"
 	"testing"
 	"time"
 
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
 )
@@ -24,9 +25,7 @@ func (fixture *relayFixture) relayUntil(t *testing.T, phase string, count int) *
 
 func (fixture *relayFixture) useDefaults(t *testing.T) {
 	t.Helper()
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(fixture.config.Logger)
+	testlogs.SetDefaultLogger(t, fixture.config.Logger)
 	fixture.config.Logger = nil
 	fixture.config.Jitter = nil
 	fixture.publisher.OnPublish = reject
@@ -73,47 +72,12 @@ func (fixture *relayFixture) wantVariedRetries(t *testing.T, messages []row) {
 	}
 }
 
-type gate struct{ ready, release chan struct{} }
-
-func (fixture *relayFixture) newGate() (gate, func()) {
-	barrier := gate{make(chan struct{}), make(chan struct{})}
-	block := sync.OnceFunc(func() {
-		close(barrier.ready)
-		select {
-		case <-barrier.release:
-		case <-fixture.parent.Done():
-		}
-	})
-	return barrier, block
-}
-
 func (fixture *relayFixture) onIdle(notify func()) {
-	observe := fixture.store.Observe
 	fixture.store.Observe = func(event mocks.Event) {
-		if observe != nil {
-			observe(event)
-		}
 		if event.Phase == mocks.ClaimExit && !event.Found && event.Err == nil {
 			notify()
 		}
 	}
-}
-
-func (fixture *relayFixture) idleGate() gate {
-	fixture.config.PollInterval = poll
-	fixture.store.Observe = stopAt(fixture.cancel, mocks.ClaimEnter, 3)
-	barrier, block := fixture.newGate()
-	fixture.onIdle(block)
-	return barrier
-}
-
-func (fixture *relayFixture) queueWhileIdle(t *testing.T, barrier gate) (row, time.Time) {
-	t.Helper()
-	await(t, barrier.ready, fixture.done)
-	messageRow := fixture.link(t)
-	released := time.Now()
-	close(barrier.release)
-	return messageRow, released
 }
 
 func (fixture *relayFixture) failFirstClaim() {
@@ -129,30 +93,10 @@ func (fixture *relayFixture) wantPollDelay(t *testing.T, start time.Time) {
 	}
 }
 
-type signalHandler struct {
-	slog.Handler
-	signal func()
-}
-
-func (handler signalHandler) Handle(ctx context.Context, record slog.Record) error {
-	if err := handler.Handler.Handle(ctx, record); err != nil {
-		return err
-	}
-	if record.Message == leaseFailure {
-		handler.signal()
-	}
-	return nil
-}
-
 func (fixture *relayFixture) pollSignal() (<-chan struct{}, func()) {
 	fixture.config.PollInterval = storeLimit
 	signal := make(chan struct{})
 	return signal, sync.OnceFunc(func() { close(signal) })
-}
-
-func (fixture *relayFixture) failClaimWithSignal(notify func()) {
-	fixture.store.FaultPhase = mocks.ClaimEnter
-	fixture.config.Logger = slog.New(signalHandler{fixture.config.Logger.Handler(), notify})
 }
 
 func (fixture *relayFixture) interruptAfter(t *testing.T, signals ...<-chan struct{}) {
@@ -189,13 +133,18 @@ func (fixture *relayFixture) wantClaimed(t *testing.T, messageRow row) {
 	fixture.wantHeld(t, messageRow)
 }
 
-func (fixture *relayFixture) blockPublisher(result error) gate {
-	barrier, block := fixture.newGate()
-	fixture.publisher.OnPublish = func(context.Context) error { block(); return result }
+func (fixture *relayFixture) blockPublisher(result error) *testlocks.Barrier {
+	barrier := testlocks.NewBarrier()
+	fixture.publisher.OnPublish = func(ctx context.Context) error {
+		if err := barrier.Pause(ctx); err != nil {
+			return err
+		}
+		return result
+	}
 	return barrier
 }
 
-func (fixture *relayFixture) dueMail(t *testing.T) (row, row, gate) {
+func (fixture *relayFixture) dueMail(t *testing.T) (row, row, *testlocks.Barrier) {
 	t.Helper()
 	verification, notice := fixture.link(t), fixture.notice(t)
 	fixture.config.PollInterval = storeLimit
@@ -225,22 +174,6 @@ func (fixture *relayFixture) wantDrained(t *testing.T, verification, notice row)
 	fixture.wantLogs(t, noticeLine(verification, published), noticeLine(notice, published))
 }
 
-func (fixture *relayFixture) expiredMail(t *testing.T, kind string, age time.Duration) row {
-	t.Helper()
-	messageRow := mocks.Verification(fixture.now, fixture.sealer)
-	messageRow.ExpiresAt = fixture.now.Add(-age)
-	messageRow.Kind = kind
-	if kind == outbox.KindSignupAttempt {
-		messageRow.SealedToken = nil
-	} else {
-		messageRow.Recipient = mocks.OtherRecipient
-	}
-	if age == 0 {
-		fixture.store.Base = mocks.AtExpiry{Store: fixture.store.Base}
-	}
-	return fixture.seed(t, messageRow)
-}
-
 func (fixture *relayFixture) wantDiscarded(t *testing.T, messageRow row) {
 	t.Helper()
 	fixture.wantSent(t)
@@ -248,12 +181,8 @@ func (fixture *relayFixture) wantDiscarded(t *testing.T, messageRow row) {
 	fixture.wantLogs(t, noticeLine(messageRow, expired))
 }
 
-func (fixture *relayFixture) shutdownDuring(phase string) {
-	if phase == "publication" {
-		fixture.publisher.OnPublish = func(context.Context) error { fixture.cancel(); return nil }
-	} else {
-		fixture.store.Observe = stopAt(fixture.cancel, mocks.DeleteEnter, 1)
-	}
+func (fixture *relayFixture) shutdownDuringPublication() {
+	fixture.publisher.OnPublish = func(context.Context) error { fixture.cancel(); return nil }
 }
 
 func (fixture *relayFixture) wantCleanup(t *testing.T) {
@@ -288,16 +217,7 @@ func (fixture *relayFixture) cancelSend(ctx context.Context) error {
 
 func failOnTimeout(ctx context.Context) error { <-ctx.Done(); return mocks.ErrFault }
 
-func (fixture *relayFixture) deadline(t *testing.T) {
-	t.Helper()
-	parent, cancel := context.WithTimeout(t.Context(), time.Second)
-	t.Cleanup(cancel)
-	fixture.parent = parent
-	fixture.cancel = cancel
-	fixture.publisher.OnPublish = failOnTimeout
-}
-
-func (fixture *relayFixture) halfRetry(t *testing.T, count int64) (row, gate, *time.Duration) {
+func (fixture *relayFixture) halfRetry(t *testing.T, count int64) (row, *testlocks.Barrier, *time.Duration) {
 	t.Helper()
 	messageRow := mocks.Verification(fixture.now, fixture.sealer)
 	messageRow.AttemptCount = count
@@ -308,11 +228,11 @@ func (fixture *relayFixture) halfRetry(t *testing.T, count int64) (row, gate, *t
 	return messageRow, fixture.blockPublisher(mocks.ErrFault), &input
 }
 
-func (fixture *relayFixture) releaseFailure(t *testing.T, barrier gate) {
+func (fixture *relayFixture) releaseFailure(t *testing.T, barrier *testlocks.Barrier) {
 	t.Helper()
-	await(t, barrier.ready, fixture.done)
+	await(t, barrier.Ready(), fixture.done)
 	fixture.before = fixture.clock(t)
-	close(barrier.release)
+	barrier.Release()
 }
 
 func (fixture *relayFixture) wantHalfRetry(t *testing.T, messageRow row, input, delay time.Duration) {
@@ -388,12 +308,4 @@ func (fixture *relayFixture) pauseSignals() (<-chan struct{}, <-chan struct{}) {
 		return duration
 	}
 	return retried, jittered
-}
-
-func (fixture *relayFixture) seedRetained(t *testing.T, keys [][]byte, messageRow row) row {
-	t.Helper()
-	fixture.config.TokenSealKeys = keys
-	messageRow.AttemptCount = 1
-	messageRow.NextAttemptAt = fixture.now
-	return fixture.seed(t, messageRow)
 }

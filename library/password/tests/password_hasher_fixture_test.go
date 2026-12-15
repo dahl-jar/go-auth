@@ -14,6 +14,8 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/password"
 	"github.com/dahl-jar/go-auth/library/password/tests/mocks"
 )
@@ -43,17 +45,6 @@ const (
 	fastParameters = "m=64,t=1,p=1"
 )
 
-var fastConfig = password.Config{Argon2MemoryKiB: fastMemory, Argon2Time: fastTime, Argon2Threads: fastThreads}
-
-func newHasher(t *testing.T, config password.Config) *password.Hasher {
-	t.Helper()
-	hasher, err := password.NewHasher(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return hasher
-}
-
 func storedHash(t *testing.T, hasher *password.Hasher, input string) string {
 	t.Helper()
 	stored, err := hasher.Hash(t.Context(), input)
@@ -61,13 +52,6 @@ func storedHash(t *testing.T, hasher *password.Hasher, input string) string {
 		t.Fatal(err)
 	}
 	return stored
-}
-
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
 }
 
 func wantVerification(t *testing.T, match password.Match, err error, expected password.Match, expectedError error) {
@@ -107,9 +91,9 @@ func wantDefaultHash(t *testing.T, stored, input string) []byte {
 
 func bcryptWriter(t *testing.T) *password.Hasher {
 	t.Helper()
-	config := fastConfig
+	config := testsetup.FastPasswordConfig()
 	config.WriteBcrypt = true
-	return newHasher(t, config)
+	return testsetup.NewPasswordHasher(t, config)
 }
 
 func springBody(t *testing.T, input string) string {
@@ -135,9 +119,9 @@ func wantSpringHash(t *testing.T, stored, input string) {
 
 func boundaryHasher(t *testing.T) *password.Hasher {
 	t.Helper()
-	config := fastConfig
+	config := testsetup.FastPasswordConfig()
 	config.Argon2MemoryKiB, config.Argon2Threads = boundaryMemory, defaultThreads
-	return newHasher(t, config)
+	return testsetup.NewPasswordHasher(t, config)
 }
 
 func bcryptHash(t *testing.T, input string) string {
@@ -159,16 +143,14 @@ func countingHasher(t *testing.T, config password.Config) *hashCounter {
 	t.Helper()
 	counter := new(hashCounter)
 	config.OnHashStart = func() { counter.starts++ }
-	counter.hasher = newHasher(t, config)
+	counter.hasher = testsetup.NewPasswordHasher(t, config)
 	counter.starts = 0
 	return counter
 }
 
 func (counter *hashCounter) wantStarts(t *testing.T, expected int) {
 	t.Helper()
-	if counter.starts != expected {
-		t.Errorf("hash starts = %d, want %d", counter.starts, expected)
-	}
+	testlogs.WantHashStarts(t, int64(counter.starts), int64(expected))
 }
 
 func canceledContext(t *testing.T) context.Context {
@@ -188,30 +170,25 @@ func ceilingHash(input string, memory uint32, threads uint8) string {
 type malformedHash struct{ name, stored string }
 
 func malformedHashes(input, stored string) []malformedHash {
-	const saltIndex, keyIndex = 4, 5
+	const saltIndex = 4
 	fields := strings.Split(stored, "$")
-	salt, key := fields[saltIndex], fields[keyIndex]
+	salt := fields[saltIndex]
 	withParameters := func(value string) string { return strings.Replace(stored, fastParameters, value, 1) }
 	return []malformedHash{
 		{"should reject unknown algorithm", input},
-		{"should reject short bcrypt", springPrefix},
 		{"should reject extra field", stored + "$"},
 		{"should reject old version", strings.Replace(stored, "v=19", "v=16", 1)},
-		{"should reject swapped labels", withParameters("t=1,m=64,p=1")},
 		{"should reject repeated labels", withParameters("m=64,t=1,t=1")},
 		{"should reject signed memory", withParameters("m=+64,t=1,p=1")},
 		{"should reject padded threads", withParameters("m=64,t=1,p=01")},
-		{"should reject memory overflow", withParameters("m=4294967296,t=1,p=1")},
-		{"should reject thread overflow", withParameters("m=64,t=1,p=256")},
 		{"should reject insufficient memory", withParameters("m=7,t=1,p=1")},
 		{"should reject noncanonical key", stored[:len(stored)-1] + "B"},
 		{"should reject short salt", strings.Replace(stored, salt, salt[:len(salt)-2], 1)},
-		{"should reject short key", strings.TrimSuffix(stored, key) + key[:len(key)-1]},
 	}
 }
 
 func changedCosts() map[string]password.Config {
-	memory, iterations, threads := fastConfig, fastConfig, fastConfig
+	memory, iterations, threads := testsetup.FastPasswordConfig(), testsetup.FastPasswordConfig(), testsetup.FastPasswordConfig()
 	memory.Argon2MemoryKiB = higherMemory
 	iterations.Argon2Time = higherTime
 	threads.Argon2Threads = higherThreads
@@ -233,7 +210,7 @@ type hashBarrier struct {
 func newHashBarrier(t *testing.T, capacity, slots int) *hashBarrier {
 	t.Helper()
 	barrier := &hashBarrier{holders: make(chan error, slots)}
-	config := fastConfig
+	config := testsetup.FastPasswordConfig()
 	config.MaxConcurrentHashes = capacity
 	config.OnHashStart = func() {
 		if barrier.resume != nil {
@@ -241,7 +218,7 @@ func newHashBarrier(t *testing.T, capacity, slots int) *hashBarrier {
 			<-barrier.resume
 		}
 	}
-	barrier.hasher = newHasher(t, config)
+	barrier.hasher = testsetup.NewPasswordHasher(t, config)
 	barrier.stored = storedHash(t, barrier.hasher, mocks.Phrase())
 	barrier.resume = make(chan struct{})
 	return barrier

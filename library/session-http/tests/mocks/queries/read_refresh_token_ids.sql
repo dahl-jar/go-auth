@@ -1,1 +1,0 @@
-SELECT refresh_token_id FROM refresh_token

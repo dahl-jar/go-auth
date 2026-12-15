@@ -19,13 +19,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/password"
-	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/session"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
-	"github.com/dahl-jar/go-auth/library/session-http/tests/mocks"
 )
 
 const (
@@ -35,13 +35,8 @@ const (
 	logout         = refreshPath + "logout"
 	logoutAll      = refreshPath + "all"
 	protectedPath  = "/me"
-	accessLife     = time.Hour
 	sessionLife    = 24 * time.Hour
 	rememberedLife = 30 * sessionLife
-	keySize        = 32
-	memoryKiB      = 64
-	iterations     = 1
-	lanes          = 1
 	userIDBase     = 10
 )
 
@@ -57,7 +52,7 @@ type sessionFixture struct {
 	logs         bytes.Buffer
 	causes       []error
 	errorContext context.Context
-	seconds      atomic.Int64
+	clock        *testsetup.Clock
 	passwords    *password.Hasher
 }
 
@@ -70,15 +65,13 @@ func must(t *testing.T, err error) {
 
 func newFixture(t *testing.T, config sessionhttp.Config) *sessionFixture {
 	t.Helper()
-	passwords, err := password.NewHasher(password.Config{Argon2MemoryKiB: memoryKiB, Argon2Time: iterations, Argon2Threads: lanes})
-	must(t, err)
-	fixture := &sessionFixture{pool: postgresstoretest.NewPool(t), passwords: passwords}
-	fixture.seconds.Store(time.Now().Unix())
-	fixture.store.Store = postgresstore.New(fixture.pool)
-	tokens, err := accesstoken.NewIssuer(accesstoken.Config{Secret: key(t), Issuer: rand.Text(), Audience: rand.Text(), Lifetime: accessLife, Now: fixture.now})
-	must(t, err)
-	fixture.sessions, err = session.NewService(session.Config{Store: &fixture.store, Passwords: fixture.passwords, AccessTokens: tokens, TokenHashKey: key(t), Now: fixture.now, Logger: slog.New(slog.DiscardHandler)})
-	must(t, err)
+	pool := postgresstoretest.NewPool(t)
+	clock := testsetup.NewClock(time.Now().UTC().Truncate(time.Second))
+	sessionConfig := testsetup.NewSessionConfig(t, pool, clock.Now)
+	fixture := &sessionFixture{pool: pool, clock: clock, passwords: sessionConfig.Passwords}
+	fixture.store.Store = sessionConfig.Store
+	sessionConfig.Store = &fixture.store
+	fixture.sessions = testsetup.NewSessionService(t, sessionConfig)
 	fixture.handlers = fixture.buildHandlers(t, config)
 	mux := http.NewServeMux()
 	mux.Handle(loginPath, fixture.handlers.Login())
@@ -99,7 +92,7 @@ func (fixture *sessionFixture) buildHandlers(t *testing.T, config sessionhttp.Co
 	if config.RefreshPath == "" {
 		config.RefreshPath = refreshPath
 	}
-	config.Logger = slog.New(slog.NewJSONHandler(&fixture.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	config.Logger = testlogs.NewJSONLogger(&fixture.logs, slog.LevelDebug)
 	config.OnError = func(ctx context.Context, err error) {
 		fixture.errorContext = ctx
 		fixture.causes = append(fixture.causes, err)
@@ -109,20 +102,6 @@ func (fixture *sessionFixture) buildHandlers(t *testing.T, config sessionhttp.Co
 	return handlers
 }
 
-func key(t *testing.T) []byte {
-	t.Helper()
-	secret := make([]byte, keySize)
-	_, err := rand.Read(secret)
-	must(t, err)
-	return secret
-}
-
-func (fixture *sessionFixture) now() time.Time { return time.Unix(fixture.seconds.Load(), 0).UTC() }
-
-func (fixture *sessionFixture) advance(duration time.Duration) {
-	fixture.seconds.Add(int64(duration / time.Second))
-}
-
 func (fixture *sessionFixture) seed(t *testing.T, makeUser func(string) postgresstoretest.User) (int64, session.LoginInput) {
 	t.Helper()
 	return fixture.seedWithPassword(t, makeUser, " "+rand.Text()+" ")
@@ -130,16 +109,14 @@ func (fixture *sessionFixture) seed(t *testing.T, makeUser func(string) postgres
 
 func (fixture *sessionFixture) seedWithPassword(t *testing.T, makeUser func(string) postgresstoretest.User, plain string) (int64, session.LoginInput) {
 	t.Helper()
-	hash, err := fixture.passwords.Hash(t.Context(), plain)
-	must(t, err)
-	user := makeUser(hash)
-	return postgresstoretest.InsertUser(t, fixture.pool, user), session.LoginInput{Identifier: user.Username, Password: plain}
+	seeded := testsetup.SeedHashedUser(t, fixture.pool, fixture.passwords, plain, makeUser)
+	return seeded.ID, seeded.Input
 }
 
 func verifiedFixture(t *testing.T) (*sessionFixture, int64, session.LoginInput) {
 	t.Helper()
 	fixture := newFixture(t, sessionhttp.Config{})
-	userID, input := fixture.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	return fixture, userID, input
 }
 
@@ -160,9 +137,9 @@ func (fixture *sessionFixture) protected(writer http.ResponseWriter, request *ht
 	io.WriteString(writer, strconv.FormatInt(userID, userIDBase))
 }
 
-func (fixture *sessionFixture) exec(t *testing.T, query string, args ...any) {
+func (fixture *sessionFixture) exec(t *testing.T, query string) {
 	t.Helper()
-	if _, err := fixture.pool.Exec(t.Context(), query, args...); err != nil {
+	if _, err := fixture.pool.Exec(t.Context(), query); err != nil {
 		t.Fatalf("fixture query failed: %T", err)
 	}
 }
@@ -219,14 +196,9 @@ func (fixture *sessionFixture) withCookie(t *testing.T, path, name, value string
 	return request
 }
 
-func (fixture *sessionFixture) postWithRefreshToken(t *testing.T, path, token string) response {
+func (fixture *sessionFixture) postWithRefreshToken(t *testing.T, token string) response {
 	t.Helper()
-	return sendRequest(t, fixture.server.Client(), fixture.withCookie(t, path, refreshName, token))
-}
-
-func (fixture *sessionFixture) startSession(t *testing.T, userID int64, input session.LoginInput) sessionTokens {
-	t.Helper()
-	return fixture.wantSessionGrant(t, login(t, fixture, fixture.newClient(t), input), userID)
+	return sendRequest(t, fixture.server.Client(), fixture.withCookie(t, refresh, refreshName, token))
 }
 
 func (fixture *sessionFixture) post(t *testing.T, path string) response {
@@ -236,11 +208,7 @@ func (fixture *sessionFixture) post(t *testing.T, path string) response {
 
 func (fixture *sessionFixture) closedPool(t *testing.T) func(error) bool {
 	t.Helper()
-	fixture.pool.Close()
-	_, cause := fixture.pool.Acquire(t.Context())
-	if cause == nil {
-		t.Fatal("closed pool accepted acquisition")
-	}
+	cause := testlocks.ClosePool(t, fixture.pool)
 	return func(err error) bool { return errors.Is(err, cause) }
 }
 
@@ -257,7 +225,7 @@ func (writer cancelOnStatus) WriteHeader(status int) {
 func (fixture *sessionFixture) seedOther(t *testing.T) (int64, session.LoginInput) {
 	t.Helper()
 	return fixture.seed(t, func(hash string) postgresstoretest.User {
-		user := mocks.Verified(hash)
+		user := testsetup.VerifiedUser(hash)
 		user.Username = "other"
 		user.Email = "other@example.test"
 		return user
@@ -288,12 +256,9 @@ func (parent parentContext) Value(key any) any {
 	return parent.Context.Value(key)
 }
 
-type failingBody struct {
-	read bool
-}
+type failingBody struct{}
 
-func (body *failingBody) Read([]byte) (int, error) {
-	body.read = true
+func (*failingBody) Read([]byte) (int, error) {
 	return 0, io.ErrUnexpectedEOF
 }
 
@@ -305,13 +270,13 @@ func (fixture *sessionFixture) attemptLogin(t *testing.T, input session.LoginInp
 func signedInFixture(t *testing.T) (*sessionFixture, int64, sessionTokens) {
 	t.Helper()
 	fixture, userID, input := verifiedFixture(t)
-	return fixture, userID, fixture.startSession(t, userID, input)
+	return fixture, userID, fixture.sessionWithCookies(t, userID, input, sessionhttp.Config{})
 }
 
 func (fixture *sessionFixture) otherSession(t *testing.T) (int64, sessionTokens) {
 	t.Helper()
 	userID, input := fixture.seedOther(t)
-	return userID, fixture.startSession(t, userID, input)
+	return userID, fixture.sessionWithCookies(t, userID, input, sessionhttp.Config{})
 }
 
 func (fixture *sessionFixture) logoutRequest(t *testing.T, token string, extra ...string) *http.Request {
@@ -345,7 +310,7 @@ func (fixture *sessionFixture) withoutErrorCallback(t *testing.T) *sessionhttp.H
 	t.Helper()
 	handlers, err := sessionhttp.NewHandlers(sessionhttp.Config{
 		Sessions: fixture.sessions, RefreshPath: refreshPath,
-		Logger: slog.New(slog.NewJSONHandler(&fixture.logs, nil)),
+		Logger: testlogs.NewJSONLogger(&fixture.logs, slog.LevelInfo),
 	})
 	must(t, err)
 	return handlers
@@ -353,8 +318,8 @@ func (fixture *sessionFixture) withoutErrorCallback(t *testing.T) *sessionhttp.H
 
 func (fixture *sessionFixture) authenticatedRequest(t *testing.T, path string) *http.Request {
 	t.Helper()
-	userID, input := fixture.seed(t, mocks.Verified)
-	tokens := fixture.startSession(t, userID, input)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
+	tokens := fixture.sessionWithCookies(t, userID, input, sessionhttp.Config{})
 	switch path {
 	case loginPath:
 		return newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input))
@@ -370,23 +335,10 @@ func (fixture *sessionFixture) withRoute(request *http.Request, route string) *h
 	return request.WithContext(context.WithValue(request.Context(), requestKey{}, route))
 }
 
-func (fixture *sessionFixture) closedPoolRequests(t *testing.T) map[string]*http.Request {
-	t.Helper()
-	userID, input := fixture.seed(t, mocks.Verified)
-	tokens := fixture.startSession(t, userID, input)
-	requests := map[string]*http.Request{
-		"body read": fixture.failingLogin(t),
-		"login":     newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)),
-		"lookup":    fixture.withCookie(t, protectedPath, accessName, tokens.access),
-	}
-	fixture.pool.Close()
-	return requests
-}
-
 func (fixture *sessionFixture) replayRequest(t *testing.T, userID int64, token string) (*http.Request, cancelOnStatus) {
 	t.Helper()
 	fixture.wantRenewable(t, token, userID)
-	fixture.exec(t, mocks.BlockTokenRevocation)
+	fixture.exec(t, testlocks.BlockRefreshRevocation)
 	fixture.resetReports()
 	request := fixture.withCookie(t, refresh, refreshName, token)
 	parent := context.WithValue(request.Context(), requestKey{}, userID)
@@ -405,10 +357,7 @@ func defaultHandlers(t *testing.T) *sessionhttp.Handlers {
 func captureDefaultLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var logs bytes.Buffer
-	previous := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-
+	testlogs.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	return &logs
 }
 
@@ -452,15 +401,6 @@ func browserFixture(t *testing.T) (*sessionFixture, session.LoginInput) {
 	return fixture, input
 }
 
-func (fixture *sessionFixture) charsetRequest(t *testing.T, path string) (*http.Request, *failingBody) {
-	t.Helper()
-	request := newRequest(t, fixture, http.MethodPost, path, "")
-	request.Header.Set(contentType, jsonWithCharset)
-	body := new(failingBody)
-	request.Body = io.NopCloser(body)
-	return request, body
-}
-
 type recordingHandler struct {
 	calls       int
 	userID      int64
@@ -475,39 +415,31 @@ func (handler *recordingHandler) ServeHTTP(writer http.ResponseWriter, request *
 	writer.WriteHeader(http.StatusNoContent)
 }
 
-func (fixture *sessionFixture) unsupportedRequest(t *testing.T, path, media string, input session.LoginInput) *http.Request {
+func (fixture *sessionFixture) unsupportedRequest(t *testing.T, input session.LoginInput) *http.Request {
 	t.Helper()
-	body := ""
-	if path == loginPath {
-		body = credentials(t, input)
-	}
-	request := newRequest(t, fixture, http.MethodPost, path, body)
-	request.Header.Del(contentType)
-	if media != "" {
-		request.Header.Set(contentType, media)
-	}
-
+	request := newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input))
+	request.Header.Set(contentType, "text/plain")
 	return request
 }
 
 func (fixture *sessionFixture) paddedLogin(t *testing.T, limit int) (int64, string) {
 	t.Helper()
-	userID, input := fixture.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	valid := credentials(t, input)
 	return userID, valid + strings.Repeat(" ", limit-len(valid))
 }
 
-func twoSessions(t *testing.T) (*sessionFixture, int64, sessionTokens, sessionTokens) {
+func twoSessions(t *testing.T) (*sessionFixture, sessionTokens, sessionTokens) {
 	t.Helper()
 	fixture, userID, input := verifiedFixture(t)
-	return fixture, userID, fixture.startSession(t, userID, input), fixture.startSession(t, userID, input)
+	return fixture, fixture.sessionWithCookies(t, userID, input, sessionhttp.Config{}), fixture.sessionWithCookies(t, userID, input, sessionhttp.Config{})
 }
 
 func rememberedSession(t *testing.T) (*sessionFixture, int64, sessionTokens, time.Time) {
 	t.Helper()
 	fixture, userID, input := verifiedFixture(t)
 	input.Remember = true
-	expires := fixture.now().Add(rememberedLife)
+	expires := fixture.clock.Now().Add(rememberedLife)
 	signedIn := login(t, fixture, fixture.client, input)
 	return fixture, userID, fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, expires), expires
 }
@@ -517,7 +449,7 @@ func trustedOriginFixture(t *testing.T) (*sessionFixture, int64, session.LoginIn
 	origins := []string{trusted}
 	fixture := newFixture(t, sessionhttp.Config{TrustedOrigins: origins})
 	origins[0] = ""
-	userID, input := fixture.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	return fixture, userID, input
 }
 
@@ -528,7 +460,7 @@ type userSession struct {
 
 func (fixture *sessionFixture) twoUsers(t *testing.T, config sessionhttp.Config) (userSession, userSession) {
 	t.Helper()
-	userID, input := fixture.seed(t, mocks.Verified)
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	otherID, otherInput := fixture.seedOther(t)
 	first := fixture.sessionWithCookies(t, userID, input, config)
 	second := fixture.sessionWithCookies(t, otherID, otherInput, config)

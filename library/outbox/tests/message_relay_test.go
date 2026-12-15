@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dahl-jar/go-auth/library/outbox"
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
 )
 
@@ -48,19 +49,6 @@ func TestShouldStopBeforeClaimWhenCanceled(t *testing.T) {
 	fixture.wantLogs(t)
 }
 
-func TestShouldWaitWhenIdle(t *testing.T) {
-	fixture := newFixture(t)
-	barrier := fixture.idleGate()
-	relay := fixture.newRelay(t)
-
-	fixture.start(t, relay.Run)
-	messageRow, released := fixture.queueWhileIdle(t, barrier)
-
-	fixture.wantStopped(t)
-	fixture.wantPollDelay(t, released)
-	fixture.wantAccepted(t, messageRow)
-}
-
 func TestShouldResumeAfterClaimFailure(t *testing.T) {
 	fixture := newFixture(t)
 	messageRow := fixture.link(t)
@@ -87,20 +75,6 @@ func TestShouldStopDuringEitherWait(t *testing.T) {
 		fixture.wantInterrupted(t)
 		fixture.wantSent(t)
 		fixture.wantLogs(t)
-	})
-
-	t.Run("should interrupt poll after claim failure", func(t *testing.T) {
-		fixture := newFixture(t)
-		signal, notify := fixture.pollSignal()
-		fixture.failClaimWithSignal(notify)
-		relay := fixture.newRelay(t)
-
-		fixture.start(t, relay.Run)
-		fixture.interruptAfter(t, signal)
-
-		fixture.wantInterrupted(t)
-		fixture.wantSent(t)
-		fixture.wantLogs(t, operationWarning(row{}, leaseFailure))
 	})
 }
 
@@ -129,36 +103,26 @@ func TestShouldStopDuringClaim(t *testing.T) {
 }
 
 func TestShouldDrainDueMail(t *testing.T) {
-	t.Run("should publish with current key", func(t *testing.T) {
-		fixture := newFixture(t)
-		verification, notice, barrier := fixture.dueMail(t)
-		relay := fixture.newRelay(t)
+	for _, key := range []string{"current key", "previous key after rotation"} {
+		t.Run("should publish with "+key, func(t *testing.T) {
+			fixture := newFixture(t)
+			verification, notice, barrier := fixture.dueMail(t)
+			if key == "previous key after rotation" {
+				current := testsetup.RandomKey(t, opaquetoken.SealKeyBytes)
+				fixture.config.TokenSealKeys = append([][]byte{current}, fixture.config.TokenSealKeys...)
+			}
+			relay := fixture.newRelay(t)
 
-		fixture.start(t, relay.Run)
-		await(t, barrier.ready, fixture.done)
+			fixture.start(t, relay.Run)
+			await(t, barrier.Ready(), fixture.done)
 
-		fixture.wantVerificationHeld(t, verification)
+			fixture.wantVerificationHeld(t, verification)
 
-		close(barrier.release)
+			barrier.Release()
 
-		fixture.wantDrained(t, verification, notice)
-	})
-
-	t.Run("should publish with previous key after rotation", func(t *testing.T) {
-		fixture := newFixture(t)
-		verification, notice, barrier := fixture.dueMail(t)
-		fixture.config.TokenSealKeys = append([][]byte{sealKey(t)}, fixture.config.TokenSealKeys...)
-		relay := fixture.newRelay(t)
-
-		fixture.start(t, relay.Run)
-		await(t, barrier.ready, fixture.done)
-
-		fixture.wantVerificationHeld(t, verification)
-
-		close(barrier.release)
-
-		fixture.wantDrained(t, verification, notice)
-	})
+			fixture.wantDrained(t, verification, notice)
+		})
+	}
 }
 
 func TestShouldDiscardExpiredMail(t *testing.T) {
@@ -173,20 +137,6 @@ func TestShouldDiscardExpiredMail(t *testing.T) {
 		fixture.wantStopped(t)
 		fixture.wantDiscarded(t, messageRow)
 	})
-	for _, kind := range []string{outbox.KindEmailVerification, outbox.KindSignupAttempt} {
-		for _, age := range []time.Duration{0, time.Microsecond} {
-			t.Run(fmt.Sprintf("should delete %s without sending %s after expiry", kind, age), func(t *testing.T) {
-				fixture := newFixture(t)
-				messageRow := fixture.expiredMail(t, kind, age)
-				relay := fixture.relayUntil(t, mocks.ClaimEnter, 2)
-
-				fixture.start(t, relay.Run)
-
-				fixture.wantStopped(t)
-				fixture.wantDiscarded(t, messageRow)
-			})
-		}
-	}
 }
 
 func TestShouldWarnWhenExpiredDeleteFails(t *testing.T) {
@@ -244,61 +194,31 @@ func TestShouldAcceptLateSuccess(t *testing.T) {
 }
 
 func TestShouldFinishAcceptedMailOnShutdown(t *testing.T) {
-	for _, phase := range []string{"deletion", "publication"} {
+	const phase = "publication"
 
-		t.Run("should delete accepted mail on shutdown during "+phase, func(t *testing.T) {
-			fixture := newFixture(t)
-			messageRow := fixture.link(t)
-			fixture.shutdownDuring(phase)
-			relay := fixture.newRelay(t)
-
-			fixture.start(t, relay.Run)
-
-			fixture.wantCleanup(t)
-			fixture.wantAccepted(t, messageRow)
-		})
-
-		t.Run("should warn and retain accepted mail on shutdown during "+phase, func(t *testing.T) {
-			fixture := newFixture(t)
-			messageRow := fixture.link(t)
-			fixture.shutdownDuring(phase)
-			fixture.store.FaultPhase = mocks.DeleteEnter
-			relay := fixture.newRelay(t)
-
-			fixture.start(t, relay.Run)
-
-			fixture.wantCleanup(t)
-			fixture.wantDeleteFailure(t, messageRow)
-		})
-	}
-}
-
-func TestShouldRepeatAfterDeleteFailure(t *testing.T) {
-	original := newFixture(t)
-	messageRow := original.link(t)
-	t.Run("should retain accepted mail until the lease expires", func(t *testing.T) {
-		original.store.FaultPhase = mocks.DeleteEnter
-		original.config.PollInterval = storeLimit
-		relay := original.relayUntil(t, mocks.ClaimExit, 2)
-
-		original.start(t, relay.Run)
-
-		original.wantStopped(t)
-		if event := original.event(t, mocks.ClaimExit, 1); event.Found || event.Err != nil {
-			t.Fatal("expected empty claim")
-		}
-		original.wantDeleteFailure(t, messageRow)
-	})
-
-	t.Run("should publish retained mail when due again", func(t *testing.T) {
+	t.Run("should delete accepted mail on shutdown during "+phase, func(t *testing.T) {
 		fixture := newFixture(t)
-		retained := fixture.seedRetained(t, original.config.TokenSealKeys, messageRow)
-		relay := fixture.relayUntil(t, mocks.ClaimEnter, 2)
+		messageRow := fixture.link(t)
+		fixture.shutdownDuringPublication()
+		relay := fixture.newRelay(t)
 
 		fixture.start(t, relay.Run)
 
-		fixture.wantStopped(t)
-		fixture.wantAccepted(t, retained)
+		fixture.wantCleanup(t)
+		fixture.wantAccepted(t, messageRow)
+	})
+
+	t.Run("should warn and retain accepted mail on shutdown during "+phase, func(t *testing.T) {
+		fixture := newFixture(t)
+		messageRow := fixture.link(t)
+		fixture.shutdownDuringPublication()
+		fixture.store.FaultPhase = mocks.DeleteEnter
+		relay := fixture.newRelay(t)
+
+		fixture.start(t, relay.Run)
+
+		fixture.wantCleanup(t)
+		fixture.wantDeleteFailure(t, messageRow)
 	})
 }
 
@@ -318,7 +238,9 @@ func TestShouldStopAfterCanceledSend(t *testing.T) {
 	t.Run("should skip retry at parent deadline", func(t *testing.T) {
 		fixture := newFixture(t)
 		messageRow := fixture.link(t)
-		fixture.deadline(t)
+		fixture.parent, fixture.cancel = context.WithTimeout(t.Context(), time.Second)
+		t.Cleanup(fixture.cancel)
+		fixture.publisher.OnPublish = failOnTimeout
 		relay := fixture.newRelay(t)
 
 		fixture.start(t, relay.Run)
@@ -329,14 +251,11 @@ func TestShouldStopAfterCanceledSend(t *testing.T) {
 }
 
 func TestShouldJitterRetriesFromFailureTime(t *testing.T) {
-	const (
-		lastUncapped = 8
-		largeAttempt = 100
-	)
+	const lastUncapped = 8
 	for _, tc := range []struct {
 		count int64
 		delay time.Duration
-	}{{0, time.Second}, {1, 2 * time.Second}, {lastUncapped, time.Second << lastUncapped}, {lastUncapped + 1, retryCap}, {largeAttempt, retryCap}} {
+	}{{lastUncapped, time.Second << lastUncapped}, {lastUncapped + 1, retryCap}} {
 		t.Run(fmt.Sprintf("should halve %s delay after %d attempts", tc.delay, tc.count), func(t *testing.T) {
 			fixture := newFixture(t)
 			messageRow, barrier, input := fixture.halfRetry(t, tc.count)

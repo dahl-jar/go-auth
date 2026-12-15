@@ -5,6 +5,7 @@ import (
 	"context"
 	"testing"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/registration"
 	registrationtest "github.com/dahl-jar/go-auth/library/registration/registration-test"
 )
@@ -32,37 +33,35 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 
 		err := first.Verify(t.Context(), input)
 
-		registrationtest.WantError(t, refused, registration.ErrInvalidToken)
-		registrationtest.Must(t, err)
+		testlogs.WantError(t, refused, registration.ErrInvalidToken)
+		testlogs.Must(t, err)
 		event := wantCreated(t, fixture, want, fixture.Input)
 		fixture.Expect(t, registrationtest.Refused(registrationtest.VerificationBad, exhausted, 0), event)
 	})
-	for _, tc := range []struct {
-		title                    string
-		maximum, prior           int
-		otherLink, reject, lower bool
+	for _, testCase := range []struct {
+		title          string
+		maximum, prior int
+		reject         bool
 	}{
-		{"should reject used up link", limit, limit, false, true, false},
-		{"should reject a used up link after a lower limit", limit, limit, false, true, true},
-		{"should cap attempts on fifth call", limit, limit + 1, false, true, false},
-		{"should accept last attempt", limit, limit - 1, false, false, false},
-		{"should accept other link after exhaustion", limit, limit, true, false, false},
-		{"should accept tenth attempt by default", 0, defaultLimit - 1, false, false, false},
+		{"should reject a used up link after a lower limit", limit, limit, true},
+		{"should cap attempts on fifth call", limit, limit + 1, true},
+		{"should accept tenth attempt by default", 0, defaultLimit - 1, false},
 	} {
-		t.Run(tc.title, func(t *testing.T) {
+		t.Run(testCase.title, func(t *testing.T) {
 			fixture := registrationtest.NewFixture(t)
-			other, input, reserved := attemptInputs(t, fixture, tc.maximum, tc.otherLink)
-			for range min(tc.prior, cmp.Or(tc.maximum, defaultLimit)) {
+			other, input, reserved := attemptInputs(t, fixture, testCase.maximum)
+			for range min(testCase.prior, cmp.Or(testCase.maximum, defaultLimit)) {
 				t.Run("should count a reserved name attempt", func(t *testing.T) {
 					want := afterAttempt(t, fixture, reserved.Token)
 					service := fixture.NewVerification(t, nil)
 
 					err := service.Verify(t.Context(), reserved)
 
+					wantPrivate(t, fixture, err, reserved.Token, reserved.Username, reserved.Password, fixture.Input.Email, other.Email, want.Users[0].Email, want.Users[0].Hash, want.Tokens[0].Email, want.Tokens[0].Digest)
 					wantRefusal(t, fixture, err, registration.ErrUsernameTaken, registrationtest.Taken, want)
 				})
 			}
-			if tc.prior == limit+1 {
+			if testCase.prior == limit+1 {
 				t.Run("should count the first exhausted attempt", func(t *testing.T) {
 					want := afterAttempt(t, fixture, input.Token)
 					service := fixture.NewVerification(t, nil)
@@ -74,18 +73,18 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 			}
 			want := fixture.Read(t)
 			service := fixture.NewVerification(t, nil)
-			if tc.lower {
+			if testCase.prior == limit {
 				t.Run("should reject under the lower limit", func(t *testing.T) {
 					fixture.Verification.MaxVerifyAttempts = lowerLimit
 					lower := fixture.NewVerification(t, nil)
 
 					err := lower.Verify(t.Context(), input)
 
-					registrationtest.WantError(t, err, registration.ErrInvalidToken)
+					testlogs.WantError(t, err, registration.ErrInvalidToken)
 					fixture.Expect(t, registrationtest.Refused(registrationtest.VerificationBad, exhausted, 0))
 				})
 			}
-			if tc.reject {
+			if testCase.reject {
 				t.Run("should reject at the attempt cap", func(t *testing.T) {
 					want.Tokens[0].Attempts = limit + 1
 

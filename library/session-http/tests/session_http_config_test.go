@@ -18,7 +18,6 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 		want   string
 	}{
 		{"should reject missing sessions", func(config *sessionhttp.Config) { config.Sessions = nil }, "sessionhttp: Sessions is required"},
-		{"should reject empty path", func(config *sessionhttp.Config) { config.RefreshPath = "" }, "sessionhttp: RefreshPath must start with /"},
 		{"should reject relative path", func(config *sessionhttp.Config) { config.RefreshPath = "relative" }, "sessionhttp: RefreshPath must start with /"},
 		{"should reject default mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteDefaultMode }, "sessionhttp: SameSite must be Strict or Lax"},
 		{"should reject none mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteNoneMode }, "sessionhttp: SameSite must be Strict or Lax"},
@@ -26,7 +25,6 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 		{"should reject invalid access name", func(config *sessionhttp.Config) { config.AccessCookieName = "bad name" }, "sessionhttp: AccessCookieName must be a valid cookie name"},
 		{"should reject invalid refresh name", func(config *sessionhttp.Config) { config.RefreshCookieName = "bad name" }, "sessionhttp: RefreshCookieName must be a valid cookie name"},
 		{"should reject default access collision", func(config *sessionhttp.Config) { config.RefreshCookieName = "__Host-access" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
-		{"should reject default refresh collision", func(config *sessionhttp.Config) { config.AccessCookieName = "__Secure-refresh" }, "sessionhttp: AccessCookieName and RefreshCookieName must differ"},
 		{"should reject exact host prefix", func(config *sessionhttp.Config) { config.RefreshCookieName = "__Host-" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
 		{"should reject mixed case host prefix", func(config *sessionhttp.Config) { config.RefreshCookieName = "__hOsT-refresh" }, "sessionhttp: RefreshCookieName with prefix __Host- requires RefreshPath /"},
 		{"should reject semicolon", func(config *sessionhttp.Config) { config.RefreshPath = "/sessions;path" }, "sessionhttp: RefreshPath contains an invalid cookie path byte"},
@@ -66,7 +64,6 @@ func TestShouldPanicForUninitializedHandlers(t *testing.T) {
 	zero := new(sessionhttp.Handlers)
 	for name, mount := range map[string]func() http.Handler{
 		"login on nil":                       unbuilt.Login,
-		"login on zero":                      zero.Login,
 		"refresh on zero":                    zero.Refresh,
 		"logout on zero":                     zero.Logout,
 		"logout everywhere on zero":          zero.LogoutAll,

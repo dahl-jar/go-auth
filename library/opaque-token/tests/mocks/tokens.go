@@ -12,7 +12,6 @@ const (
 	SpacedDigest     = "398469a6140101269e9baf4b80a944396f76e7ff59b547885d33fe1450d1f1f5"
 	Binding          = "email_verification\nuser@example.com"
 	OtherRecipient   = "email_verification\nother@example.com"
-	OtherKind        = "other\nuser@example.com"
 )
 
 func HashKey(size int) []byte { return bytes.Repeat([]byte{KeyByte}, size) }

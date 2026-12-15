@@ -8,17 +8,6 @@ import (
 )
 
 const (
-	issuerField     = "iss"
-	audienceField   = "aud"
-	subject         = "sub"
-	version         = "cv"
-	issuedAt        = "iat"
-	expiry          = "exp"
-	identifierField = "jti"
-	javaUUID        = "b26b119c-3737-45d9-8693-fce30316d3bd"
-)
-
-const (
 	ShortLifetime  = 500 * time.Millisecond
 	AccessIssuer   = "example-issuer"
 	AccessAudience = "example-api"
@@ -43,12 +32,12 @@ func AccessConfig() accesstoken.Config {
 
 func JavaClaims() map[string]any {
 	return map[string]any{
-		issuerField:     AccessIssuer,
-		audienceField:   []string{AccessAudience},
-		subject:         "4294967297",
-		version:         AccessVersion,
-		issuedAt:        AccessStart,
-		expiry:          AccessEnd,
-		identifierField: javaUUID,
+		"iss": AccessIssuer,
+		"aud": []string{AccessAudience},
+		"sub": "4294967297",
+		"cv":  AccessVersion,
+		"iat": AccessStart,
+		"exp": AccessEnd,
+		"jti": "b26b119c-3737-45d9-8693-fce30316d3bd",
 	}
 }
