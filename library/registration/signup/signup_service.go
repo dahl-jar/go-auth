@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	emailaddress "github.com/dahl-jar/go-auth/library/email-address"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/registration"
@@ -48,9 +49,9 @@ func (service *Service) Register(ctx context.Context, email string) error {
 	if service == nil || service.tokens == nil {
 		return registration.ErrUninitialized
 	}
-	email, err := normalizeEmail(email)
+	email, err := emailaddress.Normalize(email)
 	if err != nil {
-		return registration.LogRefused(ctx, service.config.Logger, "refused registration", "invalid email", 0, err)
+		return registration.LogRefused(ctx, service.config.Logger, "refused registration", "invalid email", 0, registration.ErrInvalidEmail)
 	}
 	start := time.Now()
 	result, err := registration.RunTransaction(ctx, service.config.Store.InTransaction, func(transaction registration.Tx) (registration.Result, error) {

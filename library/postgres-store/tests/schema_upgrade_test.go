@@ -40,13 +40,13 @@ func TestShouldUpgradeSchema(t *testing.T) {
 	})
 	t.Run("should preserve both addresses on collision", func(t *testing.T) {
 		pool := collisionPool(t, scripts, user)
-		script := scriptText(t, scripts[len(scripts)-1])
+		script := scriptText(t, registrationUpgrade)
 
 		_, err := pool.Exec(t.Context(), script)
 
 		postgresError, ok := errors.AsType[*pgconn.PgError](err)
 		if !ok || postgresError.Code != mocks.DuplicateKey {
-			t.Fatalf("expected unique violation, upgradedCatalog %v", err)
+			t.Fatalf("expected unique violation, got %v", err)
 		}
 		wantEmail(t, pool, mocks.MixedEmail)
 		wantEmail(t, pool, mocks.RegistrationEmail)

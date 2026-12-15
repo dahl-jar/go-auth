@@ -188,7 +188,7 @@ func (service *Service) PurgeExpired(ctx context.Context) (int64, error) {
 }
 
 func (service *Service) passwordError(ctx context.Context, err error) error {
-	if errors.Is(err, password.ErrTooShort) || errors.Is(err, password.ErrOverMaxLength) || errors.Is(err, password.ErrCommon) || errors.Is(err, password.ErrTooLong) {
+	if password.IsRejected(err) {
 		return registration.LogRefused(ctx, service.config.Logger, refusedVerificationEvent, "password rejected", 0, err)
 	}
 	return err

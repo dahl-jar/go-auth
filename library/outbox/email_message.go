@@ -8,6 +8,8 @@ import (
 const (
 	KindEmailVerification = "email_verification"
 	KindSignupAttempt     = "signup_attempt"
+	KindPasswordReset     = "password_reset"
+	KindPasswordChanged   = "password_changed"
 )
 
 type Message struct {

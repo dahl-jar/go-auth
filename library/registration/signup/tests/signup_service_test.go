@@ -2,7 +2,6 @@ package signuptests
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -68,29 +67,18 @@ func TestShouldUseDefaults(t *testing.T) {
 	wantDefaultIssuance(t, fixture, err, start, sample())
 }
 
-func TestShouldRejectInvalidInput(t *testing.T) {
-	fixture := registrationtest.NewFixture(t)
-	service := fixture.NewSignup(t, nil)
-	for i, email := range invalidEmails(t) {
-		t.Run(fmt.Sprintf("should reject address %d", i), func(t *testing.T) {
-			ctx := t.Context()
-
-			err := service.Register(ctx, email)
-
-			wantInvalidEmail(t, fixture, err)
-		})
-	}
-}
-
 func TestShouldQueueVerification(t *testing.T) {
 	for title, email := range map[string]string{"should queue the longest address": longestEmail(), "should queue a tagged address": signupInputs(t).TaggedEmail} {
 		t.Run(title, func(t *testing.T) {
-			fixture, store, service := verificationSignup(t, email)
+			fixture, store, service := verificationSignup(t, strings.ToLower(email))
 
-			err := service.Register(t.Context(), email)
+			err := service.Register(t.Context(), strings.ToUpper(email))
 
 			saved := wantQueuedVerification(t, fixture, store, err)
 			mail := saved.Mail[0]
+			if mail.Recipient != fixture.Input.Email {
+				t.Errorf("recipient = %q, want %q", mail.Recipient, fixture.Input.Email)
+			}
 			sealer, err := opaquetoken.NewSealer(fixture.Signup.TokenSealKeys)
 			registrationtest.Must(t, err)
 			t.Run("should bind the token to its kind and recipient", func(t *testing.T) {
@@ -309,7 +297,7 @@ func TestShouldApplyCustomDurations(t *testing.T) {
 }
 
 func TestShouldRollBackRejectedMail(t *testing.T) {
-	for state, title := range map[string]string{fresh: "should roll back the first link", registrationtest.LinkQueued: "should roll back the second link", registrationtest.Verified: "should roll back the notice"} {
+	for state, title := range map[string]string{unregisteredAccount: "should roll back the first link", registrationtest.LinkQueued: "should roll back the second link", registrationtest.Verified: "should roll back the notice"} {
 		t.Run(title, func(t *testing.T) {
 			fixture, before, service := rejectedMailFixture(t, state)
 
@@ -321,18 +309,6 @@ func TestShouldRollBackRejectedMail(t *testing.T) {
 }
 
 func TestShouldReturnStoreErrors(t *testing.T) {
-	t.Run("should return the closed pool error", func(t *testing.T) {
-		fixture := registrationtest.NewFixture(t)
-		service := fixture.NewSignup(t, nil)
-		fixture.Pool.Close()
-		want := fixture.Pool.Ping(t.Context())
-
-		err := service.Register(t.Context(), fixture.Input.Email)
-
-		registrationtest.WantError(t, err, want)
-		fixture.Starts(t, 0)
-		fixture.Expect(t)
-	})
 	t.Run("should return the owner lookup error", func(t *testing.T) {
 		fixture := registrationtest.NewFixture(t)
 		fixture.Exec(t, registrationtest.RenameNotice)

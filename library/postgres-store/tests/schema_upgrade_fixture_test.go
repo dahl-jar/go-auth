@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	upgradesDir = "../upgrades"
-	baseline    = "0000_session.sql"
-	upgradeRuns = 2
+	registrationUpgrade = "0002_registration.sql"
+	upgradesDir         = "../upgrades"
+	baseline            = "0000_session.sql"
+	upgradeRuns         = 2
 )
 
 func catalog(t *testing.T, pool *pgxpool.Pool) []string {
@@ -96,7 +97,10 @@ func baselinePool(t *testing.T, user postgresstoretest.User) (*pgxpool.Pool, []s
 func collisionPool(t *testing.T, scripts []string, user postgresstoretest.User) *pgxpool.Pool {
 	t.Helper()
 	pool := postgresstoretest.NewEmptyPool(t)
-	for _, name := range scripts[:len(scripts)-1] {
+	for _, name := range scripts {
+		if name == registrationUpgrade {
+			break
+		}
 		script := scriptText(t, name)
 		_, err := pool.Exec(t.Context(), script)
 		check(t, err)

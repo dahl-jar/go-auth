@@ -62,3 +62,16 @@ CREATE TABLE verification_token (
 CREATE INDEX idx_verification_token_email_issued ON verification_token (email, issued_at);
 CREATE INDEX idx_verification_token_expires ON verification_token (expires_at, token_hash);
 CREATE INDEX idx_refresh_token_user ON refresh_token (user_id);
+
+CREATE TABLE password_reset_token (
+    token_hash TEXT PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES app_user (user_id) ON DELETE CASCADE,
+    issued_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    CONSTRAINT chk_password_reset_token_expires_after_issued CHECK (expires_at > issued_at),
+    CONSTRAINT chk_password_reset_token_attempts CHECK (attempts >= 0)
+);
+
+CREATE INDEX idx_password_reset_token_user_issued ON password_reset_token (user_id, issued_at);
+CREATE INDEX idx_password_reset_token_expires ON password_reset_token (expires_at, token_hash);

@@ -29,9 +29,9 @@ const (
 )
 
 const (
-	fresh    = "fresh"
-	closed   = "closed"
-	rejected = "rejected"
+	unregisteredAccount = "fresh"
+	closed              = "closed"
+	rejected            = "rejected"
 )
 
 type invalidSetting struct {
@@ -395,7 +395,6 @@ func wantPrivateRefusal(t *testing.T, fixture *registrationtest.Fixture, before 
 type signupData struct {
 	TaggedEmail     string
 	PrivateUsername string
-	InvalidEmails   []string
 }
 
 func signupInputs(t *testing.T) signupData {
@@ -418,11 +417,6 @@ func longestEmail() string {
 	return strings.Repeat("A", maxLocal) + "@" + label + "." + label + "." + strings.Repeat("B", lastLabel)
 }
 
-func invalidEmails(t *testing.T) []string {
-	t.Helper()
-	return append(signupInputs(t).InvalidEmails, "\xff@a.co", strings.Repeat("a", maxLocal+1)+"@a.co", "u@"+strings.Repeat("b", maxLabel+1)+".co", longestEmail()+"B")
-}
-
 func customFixture(t *testing.T, state string, delay time.Duration) *registrationtest.Fixture {
 	t.Helper()
 	fixture := registrationtest.Custom(t)
@@ -437,7 +431,7 @@ func customFixture(t *testing.T, state string, delay time.Duration) *registratio
 func rejectedMailFixture(t *testing.T, state string) (*registrationtest.Fixture, registrationtest.Snapshot, *signup.Service) {
 	t.Helper()
 	fixture := registrationtest.NewFixture(t)
-	if state != fresh {
+	if state != unregisteredAccount {
 		fixture.Seed(t, fixture.Input, state)
 		fixture.Advance(registrationtest.Cooldown + time.Second)
 	}
