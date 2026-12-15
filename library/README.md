@@ -1,10 +1,10 @@
 # go-auth library
 
-Go applications use go-auth for registration, email verification, password hashing, access tokens and sessions. The optional `postgresstore` package stores users, sessions, verification tokens and outgoing messages in Postgres.
+Go applications use go-auth for registration, email verification, password hashing, password reset and change, access tokens and sessions. The optional `postgresstore` package stores users, sessions, verification tokens, password reset tokens and outgoing messages in Postgres.
 
 ## Install
 
-Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/session-http`, `/outbox` or `/postgres-store`.
+Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/email-address`, `/credentials`, `/credentials/reset`, `/credentials/change`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/session-http`, `/outbox` or `/postgres-store`.
 
 ## Passwords
 
@@ -25,9 +25,16 @@ Rate-limit `Register` and `Verify` in the application, and schedule `PurgeExpire
 
 ## Outbox
 
-`Register` saves each mail in the `outbox` table, and a relay sends it. Pass `Store`, `Publisher` and `TokenSealKeys` in `outbox.RelayConfig` to `outbox.NewRelay`, then call `Run(ctx)`.
+`Register`, `Request`, `Reset` and `Change` queue mail in the `outbox` table. Pass `Store`, `Publisher` and `TokenSealKeys` in `outbox.RelayConfig` to `outbox.NewRelay`, then call `Run(ctx)`. The application's publisher sends the mail:
 
-`TokenSealKeys` is a list of 32-byte keys, the same in `signup.Config` and `outbox.RelayConfig`. The first key encrypts new tokens, and every key in the list decrypts. To rotate, add the new key at the end and deploy. Then move it to the start and deploy, and delete the old key after one `TokenLifetime`.
+| Kind | Delivery |
+|---|---|
+| `outbox.KindEmailVerification` (`email_verification`) | Send the token in a verification link to the recipient. |
+| `outbox.KindSignupAttempt` (`signup_attempt`) | Send a signup notice without a token to an existing account. |
+| `outbox.KindPasswordReset` (`password_reset`) | Send the token in a reset link to the recipient. |
+| `outbox.KindPasswordChanged` (`password_changed`) | Send a password change notice without a token after a reset or change. |
+
+Use the same list of 32-byte `TokenSealKeys` in `signup.Config`, `reset.Config` and `outbox.RelayConfig`. The first key encrypts new tokens, and every key in the list decrypts. To rotate, append the new key and deploy, then move it to the start and deploy again. Keep the old key until all verification and reset links issued with it expire.
 
 The relay retries a failed message until it expires, meaning the publisher must accept repeats. To fail one message without a pause of the relay, return an error that wraps `outbox.ErrMessageRejected` from `Publish`.
 
@@ -36,6 +43,61 @@ The relay retries a failed message until it expires, meaning the publisher must 
 A session lasts 24 hours, or 30 days when the user asks to be remembered. To change the defaults, set `SessionLifetime` and `RememberedLifetime`.
 
 `Logout` revokes one session, and its access tokens stay valid until they expire. `RevokeAll` revokes every session of the user and invalidates their access tokens.
+
+## Password reset and change
+
+Use one `postgresstore.CredentialStore` for both services. Give `change.Config` the same `TokenHashKey` as `session.Config` to match the calling session's refresh token. With the application's password hasher, policy and outbox keys, create both services:
+
+```go
+store := postgresstore.NewCredentialStore(pool)
+resets, err := reset.NewService(reset.Config{
+    Store:         store,
+    Passwords:     hasher,
+    Policy:        policy,
+    TokenHashKey:  resetHashKey,
+    TokenSealKeys: sealKeys,
+})
+if err != nil {
+    return err
+}
+changes, err := change.NewService(change.Config{
+    Store:        store,
+    Passwords:    hasher,
+    Policy:       policy,
+    TokenHashKey: sessionHashKey,
+})
+if err != nil {
+    return err
+}
+```
+
+Each call returns only an error:
+
+| Call | Result |
+|---|---|
+| `resets.Request(ctx, email)` | An invalid address returns `credentials.ErrInvalidEmail`. A queued link, an unknown or deleted account and a request during the cooldown all return nil. |
+| `resets.Reset(ctx, reset.Input{Token: token, NewPassword: newPassword})` | The latest valid link verifies the email and ends all sessions. Sign in with the new password. |
+| `changes.Change(ctx, change.Input{UserID: userID, CurrentPassword: currentPassword, NewPassword: newPassword, RefreshToken: refreshToken})` | Use the authenticated user ID. Call `Refresh` with the retained token because all previous access tokens fail `CheckAccessToken`. Without a matching active refresh token, all sessions end. |
+
+Both services apply the password policy. Only `Change` compares the new password with the current one. On refusal, the password and sessions stay unchanged:
+
+| Error | Cause |
+|---|---|
+| `credentials.ErrInvalidToken` | The link is invalid, expired, replaced, used or out of attempts. |
+| Password policy error | After a reset attempt, the link still works while time and attempts remain. |
+| `credentials.ErrUserNotFound` | The account is missing or deleted. |
+| `credentials.ErrWrongPassword` | The current password is wrong or the stored hash changed during the call. |
+| `credentials.ErrSamePassword` | The new password matches the current password. |
+
+Rate-limit all three calls in the application and schedule `resets.PurgeExpired(ctx)`, which deletes expired tokens and returns `(int64, error)` with the deleted count. Both services accept `NoticeLifetime`, which defaults to 24 hours. The reset service also accepts these settings:
+
+| `reset.Config` field | Default | Use |
+|---|---|---|
+| `TokenLifetime` | 15 minutes | Link lifetime from issue, at least `RequestCooldown`. |
+| `RequestCooldown` | 1 minute | Wait between links per address. A reset or change clears the wait. |
+| `MinDuration` | 250 ms | Minimum time for a request with a valid email address. |
+| `MaxResetAttempts` | 10 | Attempts per token, including passwords that fail the policy check. |
+| `PurgeBatch` | 1000 | Expired tokens per batch. |
 
 ## HTTP sessions
 
@@ -117,6 +179,8 @@ Errors are RFC 9457 problem JSON.
 For a new database, use `postgres-store/schema.sql`. For an older database, apply the missing files in `postgres-store/upgrades/` in name order.
 
 Stored emails in `app_user` must be lower case. `0002_registration.sql` converts them, and it fails when two rows differ only in case. Merge or delete one of those accounts first.
+
+Before enabling password reset or change on an existing database, apply `0003_password_reset.sql` to create `password_reset_token`. The upgrade takes a short lock on `app_user` for the foreign key with a 5 second lock timeout. If it times out, an operator runs it again. Before returning to an older version, delete the outbox rows of kind `password_reset` and `password_changed`.
 
 Delete a rotated refresh token before its successor, or delete both in one statement.
 

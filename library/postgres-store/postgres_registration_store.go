@@ -20,7 +20,6 @@ const (
 	emailIndex      = "app_user_email_key"
 	usernameIndex   = "idx_app_user_username_lower"
 	uniqueViolation = "23505"
-	rollbackTimeout = 5 * time.Second
 )
 
 type (
@@ -69,8 +68,8 @@ var insertRegistrationUser string
 //go:embed queries/registration/link/delete_verification_tokens.sql
 var deleteVerificationTokens string
 
-//go:embed queries/registration/mail/delete_verification_mail.sql
-var deleteVerificationMail string
+//go:embed queries/registration/mail/delete_recipient_mail.sql
+var deleteRecipientMail string
 
 //go:embed queries/registration/link/delete_expired_verifications.sql
 var deleteExpiredVerifications string
@@ -111,53 +110,19 @@ func scanVerification(row pgx.Row) (*registration.StoredVerification, error) {
 }
 
 func (store *RegistrationStore) InTransaction(ctx context.Context, work func(transaction registration.Tx) error) error {
-	return store.transact(ctx, func(transaction pgx.Tx) error {
+	if store == nil || store.pool == nil {
+		return errUninitializedStore
+	}
+	return transact(ctx, store.pool, func(transaction pgx.Tx) error {
 		return work(&registrationTx{tx: transaction})
 	})
 }
 
-func (store *RegistrationStore) transact(ctx context.Context, work func(pgx.Tx) error) error {
-	if store == nil || store.pool == nil {
-		return errUninitializedStore
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	transaction, err := store.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return err
-	}
-	defer rollbackRegistration(ctx, transaction)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := work(transaction); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return transaction.Commit(ctx)
-}
-
-func rollbackRegistration(ctx context.Context, transaction pgx.Tx) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-	defer cancel()
-	_ = transaction.Rollback(cleanup)
-}
-
 func (store *RegistrationStore) DeleteExpiredVerifications(ctx context.Context, expiredBefore time.Time, limit int) (int64, error) {
-	if store == nil || store.pool == nil {
+	if store == nil {
 		return 0, errUninitializedStore
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	commandTag, err := store.pool.Exec(ctx, deleteExpiredVerifications, expiredBefore, limit)
-	if err != nil {
-		return 0, err
-	}
-	return commandTag.RowsAffected(), nil
+	return deleteExpired(ctx, store.pool, deleteExpiredVerifications, expiredBefore, limit)
 }
 
 func userConflict(err error) error {
@@ -173,16 +138,6 @@ func userConflict(err error) error {
 	default:
 		return err
 	}
-}
-
-func requireRow(commandTag pgconn.CommandTag, err error) error {
-	if err != nil {
-		return err
-	}
-	if commandTag.RowsAffected() != 1 {
-		return errLockedRowMissing
-	}
-	return nil
 }
 
 func utcTime(timestamp *time.Time) *time.Time {
@@ -221,7 +176,8 @@ func (transaction *registrationTx) InsertVerification(ctx context.Context, email
 }
 
 func (transaction *registrationTx) MarkNotice(ctx context.Context, userID int64, noticeAt time.Time) error {
-	return requireRow(transaction.tx.Exec(ctx, markSignupNotice, userID, noticeAt))
+	tag, err := transaction.tx.Exec(ctx, markSignupNotice, userID, noticeAt)
+	return requireRow(tag, err, errLockedRowMissing)
 }
 
 func (transaction *registrationTx) Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, queuedAt time.Time) error {
@@ -241,7 +197,7 @@ func (transaction *registrationTx) CreateUser(ctx context.Context, username, ema
 	if _, err := transaction.tx.Exec(ctx, deleteVerificationTokens, email); err != nil {
 		return 0, err
 	}
-	if _, err := transaction.tx.Exec(ctx, deleteVerificationMail, outbox.KindEmailVerification, email); err != nil {
+	if _, err := transaction.tx.Exec(ctx, deleteRecipientMail, outbox.KindEmailVerification, email); err != nil {
 		return 0, err
 	}
 	return userID, nil

@@ -1,7 +1,7 @@
 <h1 align="center">go-auth</h1>
 
 <p align="center">
-  Go library for registration, email verification, passwords, access tokens and refresh sessions.
+  Go library for registration, email verification, password hashing, password reset and change, access tokens and refresh sessions.
 </p>
 
 The application uses these packages:
@@ -13,6 +13,8 @@ flowchart LR
   HTTP --> Session
   App --> Signup[registration/signup]
   App --> Verification[registration/verification]
+  App --> Reset[credentials/reset]
+  App --> Change[credentials/change]
   App --> Outbox[outbox]
   Session --> Password[password]
   Session --> Access[access-token]
@@ -24,6 +26,18 @@ flowchart LR
   Verification --> Password
   Verification --> Opaque
   Verification --> Store
+  Signup --> Email[email-address]
+  Reset --> Email
+  Reset --> Credentials[credentials]
+  Change --> Credentials
+  Reset --> Password
+  Change --> Password
+  Reset --> Opaque
+  Change --> Opaque
+  Reset --> Outbox
+  Change --> Outbox
+  Reset --> Store
+  Change --> Store
   Outbox --> Store
   Outbox --> Opaque
   Store --> Postgres[(Postgres)]
@@ -90,6 +104,74 @@ flowchart LR
   Create --> Clear[Delete links and queued verification mail for this email]
 ```
 
+## Password reset and change
+
+Go 1.27 · HMAC-SHA256 · slog
+
+When either operation succeeds, the service replaces the password, invalidates all of the user's access tokens and queues a password change notice. The same transaction deletes the user's reset tokens and unsent reset mail.
+
+Settings and calls: [library/README.md](library/README.md#password-reset-and-change).
+
+### Request
+
+`Request` looks up the email address, even when another user has that address as a username. By default, it returns nil after at least 250 ms whether it queues mail or skips delivery. Accounts with an unverified email can receive a link.
+
+Each new link replaces the previous link and its unsent mail:
+
+```mermaid
+flowchart LR
+  Request([Request]) --> Address[Check email]
+  Address -.-> Invalid[ErrInvalidEmail]
+  Address --> Account[Find account]
+  Account -->|unknown or deleted| Skip[Skip delivery]
+  Account -->|within cooldown| Skip
+  Account -->|due| Replace[Replace link]
+  Replace --> Mail[Queue reset mail]
+  Mail --> Done([Return nil])
+  Skip --> Done
+```
+
+### Reset
+
+`Reset` takes the link token and a new password without asking for the current password. It verifies the email address and revokes every session for that user. The user then signs in with the new password.
+
+Each attempt counts, even when the password fails the policy check:
+
+```mermaid
+flowchart LR
+  Reset([Reset]) --> Token[Check token]
+  Token -.-> Invalid[ErrInvalidToken]
+  Token --> Policy[Check new password]
+  Policy -.-> Retry[Password policy error]
+  Policy --> Lock[Lock user]
+  Lock --> Check[Recheck token]
+  Check -.-> Invalid
+  Check --> Replace[Replace password]
+  Replace --> Verified[Mark email verified]
+  Verified --> Revoke[Revoke all sessions]
+```
+
+### Change
+
+`Change` takes the signed-in user's ID, current password and new password. When the application passes that user's active refresh token, it can call `Refresh` with the same token to get new tokens. Otherwise the user signs in again.
+
+The service checks the stored hash again before replacing the password:
+
+```mermaid
+flowchart LR
+  Change([Change]) --> User[Find user]
+  User -.-> Missing[ErrUserNotFound]
+  User --> Current[Check current password]
+  Current -.-> Wrong[ErrWrongPassword]
+  Current --> New[Check new password]
+  New -.-> Policy[Password policy error]
+  New -.-> Same[ErrSamePassword]
+  New --> Check[Recheck stored hash]
+  Check -.-> Wrong
+  Check --> Replace[Replace password]
+  Replace --> Revoke[Revoke other sessions]
+```
+
 ## Sessions
 
 Go 1.27 · HMAC-SHA256 · slog
@@ -135,13 +217,13 @@ Revokes every refresh token for a user and increments the credential version to 
 
 ### Token states
 
-A refresh token is active until a refresh rotates it, a logout or a revoke all revokes it, or its lifetime ends:
+A refresh token stays active until it rotates, expires or the service revokes it. A password change can keep the calling session's refresh token:
 
 ```mermaid
 flowchart LR
   Start([Login or Refresh]) --> Active[Active]
   Active --> Rotated["Rotated<br/>by a refresh"]
-  Active --> Revoked["Revoked<br/>by a logout or a revoke all"]
+  Active --> Revoked["Revoked by logout, revoke all,<br/>password reset or password change"]
   Active --> Expired["Expired<br/>when its lifetime ends"]
 ```
 
@@ -193,6 +275,6 @@ flowchart LR
 
 pgx v5 · Postgres 17
 
-The `postgres-store` package stores users, sessions, verification tokens and outgoing messages in Postgres.
+The `postgres-store` package stores users, sessions, verification tokens, password reset tokens and outgoing messages in Postgres.
 
 [Use and test the library](library/README.md).

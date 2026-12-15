@@ -1,10 +1,9 @@
-package signup
+package emailaddress
 
 import (
+	"errors"
 	"regexp"
 	"strings"
-
-	"github.com/dahl-jar/go-auth/library/registration"
 )
 
 const (
@@ -14,25 +13,26 @@ const (
 )
 
 var (
+	ErrInvalid   = errors.New("emailaddress: invalid email")
 	atomPattern  = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+$")
 	labelPattern = regexp.MustCompile("^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$")
 )
 
-func normalizeEmail(email string) (string, error) {
+func Normalize(email string) (string, error) {
 	if len(email) > maxEmailBytes {
-		return "", registration.ErrInvalidEmail
+		return "", ErrInvalid
 	}
 	local, domain, found := strings.Cut(email, "@")
 	if !found || len(local) == 0 || len(local) > maxLocalBytes || !strings.Contains(domain, ".") {
-		return "", registration.ErrInvalidEmail
+		return "", ErrInvalid
 	}
 	for atom := range strings.SplitSeq(local, ".") {
 		if !atomPattern.MatchString(atom) {
-			return "", registration.ErrInvalidEmail
+			return "", ErrInvalid
 		}
 	}
 	if !validDomain(domain) {
-		return "", registration.ErrInvalidEmail
+		return "", ErrInvalid
 	}
 	return strings.ToLower(email), nil
 }
