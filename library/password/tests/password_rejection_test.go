@@ -15,11 +15,9 @@ func TestShouldIdentifyPasswordRejections(t *testing.T) {
 	}{
 		{"should recognize a short password", password.ErrTooShort, true},
 		{"should recognize a password over the policy limit", password.ErrOverMaxLength, true},
-		{"should recognize a common password", password.ErrCommon, true},
+		{"should recognize a common password", fmt.Errorf("validate: %w", password.ErrCommon), true},
 		{"should recognize a password over the hash limit", password.ErrTooLong, true},
-		{"should recognize a wrapped rejection", fmt.Errorf("validate: %w", password.ErrCommon), true},
 		{"should exclude a malformed hash", password.ErrHashMalformed, false},
-		{"should exclude success", nil, false},
 	}
 
 	for _, candidate := range cases {

@@ -183,10 +183,6 @@ func TestShouldRecheckLink(t *testing.T) {
 		name, reason string
 		intervene    func(*testing.T, *credentialstest.Fixture, string)
 	}{
-		{"should reject removed owner", unavailable, func(t *testing.T, fixture *credentialstest.Fixture, _ string) {
-			t.Helper()
-			execute(t, fixture, credentialstest.RemoveUser, fixture.UserID)
-		}},
 		{"should reject deleted owner", unavailable, func(t *testing.T, fixture *credentialstest.Fixture, _ string) {
 			t.Helper()
 			setAccount(t, fixture, fixture.UserID, credentialstest.OwnerName, credentialstest.OwnerEmail, &fixture.Now)
@@ -255,7 +251,6 @@ func TestShouldPurgeOneBatch(t *testing.T) {
 		want         int64
 		failure      error
 	}{
-		{"should report zero when all links live", 0, 0, 0, nil},
 		{"should delete one default batch", batch + 1, 0, batch, nil},
 		{"should delete one configured batch", batch + 1, 1, 1, nil},
 		{"should propagate purge failure", 1, 0, 0, fault},

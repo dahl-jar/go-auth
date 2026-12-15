@@ -55,27 +55,14 @@ func wantConfig(t *testing.T, service *reset.Service, err error, want string) {
 }
 
 func TestShouldRejectInvalidSettings(t *testing.T) {
-	fixture := credentialstest.NewFixture(t)
-	for _, test := range []setting{
-		{"store", func(config *reset.Config) { config.Store = nil }, "reset: missing credential store"},
-		{"hasher", func(config *reset.Config) { config.Passwords = nil }, "reset: missing password hasher"},
-		{"policy", func(config *reset.Config) { config.Policy = nil }, "reset: missing password policy"},
-	} {
-		t.Run("should require "+test.name+" when absent", func(t *testing.T) {
-			config := test.apply(fixture.Reset)
-
-			service, err := reset.NewService(config)
-
-			wantConfig(t, service, err, test.want)
-		})
-	}
-}
-
-func TestShouldBoundSettings(t *testing.T) {
+	const shortKey = 31
 	const belowSecond = time.Second - time.Nanosecond
 	const maxAttempts = math.MaxInt32 - 1
 	fixture := credentialstest.NewFixture(t)
 	for _, test := range []setting{
+		{"should require store when absent", func(config *reset.Config) { config.Store = nil }, "reset: missing credential store"},
+		{"should require hasher when absent", func(config *reset.Config) { config.Passwords = nil }, "reset: missing password hasher"},
+		{"should require policy when absent", func(config *reset.Config) { config.Policy = nil }, "reset: missing password policy"},
 		{"should accept minimum settings", func(config *reset.Config) {
 			config.TokenLifetime = time.Second
 			config.RequestCooldown = time.Second
@@ -93,6 +80,8 @@ func TestShouldBoundSettings(t *testing.T) {
 		{"should reject negative attempts", func(config *reset.Config) { config.MaxResetAttempts = -1 }, "reset: MaxResetAttempts requires at least one attempt"},
 		{"should accept maximum attempts", func(config *reset.Config) { config.MaxResetAttempts = maxAttempts }, ""},
 		{"should reject attempts without room for overflow", func(config *reset.Config) { config.MaxResetAttempts = maxAttempts + 1 }, "reset: MaxResetAttempts exceeds 2147483646"},
+		{"should reject short hash key", func(config *reset.Config) { config.TokenHashKey = config.TokenHashKey[:shortKey] }, "opaquetoken: key requires 32 bytes or more"},
+		{"should reject short seal key", func(config *reset.Config) { config.TokenSealKeys = [][]byte{config.TokenSealKeys[0][:shortKey]} }, "opaquetoken: seal key requires exactly 32 bytes"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			config := test.apply(fixture.Reset)
@@ -102,27 +91,6 @@ func TestShouldBoundSettings(t *testing.T) {
 			wantConfig(t, service, err, test.want)
 		})
 	}
-}
-
-func TestShouldRejectInvalidKeys(t *testing.T) {
-	const shortKey = 31
-	fixture := credentialstest.NewFixture(t)
-	t.Run("should reject short hash key", func(t *testing.T) {
-		config := fixture.Reset
-		config.TokenHashKey = config.TokenHashKey[:shortKey]
-
-		service, err := reset.NewService(config)
-
-		wantConfig(t, service, err, "opaquetoken: key requires 32 bytes or more")
-	})
-	t.Run("should reject short seal key", func(t *testing.T) {
-		config := fixture.Reset
-		config.TokenSealKeys = [][]byte{config.TokenSealKeys[0][:shortKey]}
-
-		service, err := reset.NewService(config)
-
-		wantConfig(t, service, err, "opaquetoken: seal key requires exactly 32 bytes")
-	})
 }
 
 func TestShouldUseSystemDefaults(t *testing.T) {

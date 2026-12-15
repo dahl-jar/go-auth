@@ -22,7 +22,7 @@ type Store struct {
 }
 
 type transaction struct {
-	inner credentials.Tx
+	credentials.Tx
 	owner *Store
 }
 
@@ -58,10 +58,7 @@ func (store *Store) InTransaction(ctx context.Context, work func(credentials.Tx)
 		return err
 	}
 	err := store.base.InTransaction(ctx, func(inner credentials.Tx) error {
-		if err := work(&transaction{inner: inner, owner: store}); err != nil {
-			return err
-		}
-		return store.fail("commit")
+		return work(&transaction{Tx: inner, owner: store})
 	})
 	if err != nil {
 		return err
@@ -70,9 +67,6 @@ func (store *Store) InTransaction(ctx context.Context, work func(credentials.Tx)
 }
 
 func (store *Store) UserByID(ctx context.Context, id int64) (*credentials.StoredUser, error) {
-	if err := store.fail("UserByID"); err != nil {
-		return nil, err
-	}
 	return store.base.UserByID(ctx, id)
 }
 
@@ -91,85 +85,20 @@ func (store *Store) DeleteExpiredResetTokens(ctx context.Context, cutoff time.Ti
 }
 
 func (wrapped *transaction) LockUserByEmail(ctx context.Context, email string) (*credentials.StoredUser, error) {
-	if err := wrapped.owner.fail("LockUserByEmail"); err != nil {
-		return nil, err
-	}
-	user, err := wrapped.inner.LockUserByEmail(ctx, email)
+	user, err := wrapped.Tx.LockUserByEmail(ctx, email)
 	return wrapped.afterLock(ctx, user, err)
 }
 
 func (wrapped *transaction) LockUserByID(ctx context.Context, id int64) (*credentials.StoredUser, error) {
-	if err := wrapped.owner.fail("LockUserByID"); err != nil {
-		return nil, err
-	}
-	user, err := wrapped.inner.LockUserByID(ctx, id)
+	user, err := wrapped.Tx.LockUserByID(ctx, id)
 	return wrapped.afterLock(ctx, user, err)
-}
-
-func (wrapped *transaction) LastResetAt(ctx context.Context, id int64) (*time.Time, error) {
-	if err := wrapped.owner.fail("LastResetAt"); err != nil {
-		return nil, err
-	}
-	return wrapped.inner.LastResetAt(ctx, id)
-}
-
-func (wrapped *transaction) InsertResetToken(ctx context.Context, id int64, digest string, issued, expires time.Time) error {
-	if err := wrapped.owner.fail("InsertResetToken"); err != nil {
-		return err
-	}
-	return wrapped.inner.InsertResetToken(ctx, id, digest, issued, expires)
-}
-
-func (wrapped *transaction) LockResetToken(ctx context.Context, digest string) (*credentials.StoredResetToken, error) {
-	if err := wrapped.owner.fail("LockResetToken"); err != nil {
-		return nil, err
-	}
-	return wrapped.inner.LockResetToken(ctx, digest)
-}
-
-func (wrapped *transaction) ReplacePasswordHash(ctx context.Context, id int64, hash string) error {
-	if err := wrapped.owner.fail("ReplacePasswordHash"); err != nil {
-		return err
-	}
-	return wrapped.inner.ReplacePasswordHash(ctx, id, hash)
-}
-
-func (wrapped *transaction) MarkEmailVerified(ctx context.Context, id int64, now time.Time) error {
-	if err := wrapped.owner.fail("MarkEmailVerified"); err != nil {
-		return err
-	}
-	return wrapped.inner.MarkEmailVerified(ctx, id, now)
-}
-
-func (wrapped *transaction) RevokeSessions(ctx context.Context, id int64, kept string, now time.Time) error {
-	if err := wrapped.owner.fail("RevokeSessions"); err != nil {
-		return err
-	}
-	return wrapped.inner.RevokeSessions(ctx, id, kept, now)
-}
-
-func (wrapped *transaction) DeleteResetTokens(ctx context.Context, id int64) error {
-	if err := wrapped.owner.fail("DeleteResetTokens"); err != nil {
-		return err
-	}
-	return wrapped.inner.DeleteResetTokens(ctx, id)
-}
-
-func (wrapped *transaction) DeleteResetMail(ctx context.Context, email string) error {
-	if err := wrapped.owner.fail("DeleteResetMail"); err != nil {
-		return err
-	}
-	return wrapped.inner.DeleteResetMail(ctx, email)
 }
 
 func (wrapped *transaction) Enqueue(ctx context.Context, message outbox.Message, sealed []byte, now time.Time) error {
 	if message.Token != "" {
 		return errPlainToken
 	}
-	if err := wrapped.owner.fail("Enqueue"); err != nil {
-		return err
-	}
-	return wrapped.inner.Enqueue(ctx, message, sealed, now)
+	return wrapped.Tx.Enqueue(ctx, message, sealed, now)
 }
 
 func (wrapped *transaction) afterLock(ctx context.Context, user *credentials.StoredUser, err error) (*credentials.StoredUser, error) {

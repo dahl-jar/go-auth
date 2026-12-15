@@ -1,7 +1,6 @@
 package postgresstoretests
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"testing"
@@ -22,7 +21,6 @@ const (
 	boundarySession = "boundary"
 	revokedSession  = "revoked"
 	foreignSession  = "foreign"
-	noSessions      = "empty table"
 )
 
 type credentialFixture struct {
@@ -32,28 +30,16 @@ type credentialFixture struct {
 	userID, otherID int64
 }
 
-func newCredentialFixture(t *testing.T, otherName string) credentialFixture {
+func newCredentialFixture(t *testing.T) credentialFixture {
 	t.Helper()
 	accounts := newRegistrationFixture(t)
 	user := verifiedAccount()
 	user.verified = nil
 	user.version = mocks.Version
 	otherUser := user
-	otherUser.name = cmp.Or(otherName, mocks.OtherUser)
+	otherUser.name = mocks.OtherUser
 	otherUser.email = mocks.OtherEmail
 	return credentialFixture{accounts, postgresstore.NewCredentialStore(accounts.pool), user, otherUser, accounts.seed(t, accounts.pool, user), accounts.seed(t, accounts.pool, otherUser)}
-}
-
-func (fixture *credentialFixture) prepareOwner(t *testing.T, state string) int64 {
-	t.Helper()
-	switch state {
-	case "missing":
-		return mocks.MissingID
-	case "deleted":
-		fixture.user.deleted = &fixture.accounts.now
-		fixture.accounts.execute(t, mocks.MarkUserDeleted, fixture.userID, fixture.accounts.now)
-	}
-	return fixture.userID
 }
 
 func (fixture credentialFixture) wantAccounts(t *testing.T) {
@@ -72,13 +58,6 @@ func (fixture credentialFixture) withOwner(ctx context.Context, work func(creden
 			return errors.New("missing credential owner")
 		}
 		return work(transaction)
-	})
-}
-
-func (fixture credentialFixture) verify(timestamp time.Time) error {
-	ctx := fixture.accounts.ctx
-	return fixture.withOwner(ctx, func(transaction credentials.Tx) error {
-		return transaction.MarkEmailVerified(ctx, fixture.userID, timestamp)
 	})
 }
 
@@ -179,17 +158,18 @@ func (credentialFixture) wantMissingRow(t *testing.T, err error) {
 	}
 }
 
-func (fixture credentialFixture) unavailable(t *testing.T, state string) (context.Context, error) {
-	t.Helper()
-	if state == "canceled" {
-		return canceled(fixture.accounts.ctx), context.Canceled
-	}
-	return fixture.accounts.ctx, fixture.accounts.closedPool(t)
-}
-
 func wantCredentialFailure(t *testing.T, err, expected error) {
 	t.Helper()
 	if !errors.Is(err, expected) {
 		t.Fatalf("got %v, want %v", err, expected)
 	}
+}
+
+func (fixture credentialFixture) withMissingOwner(ctx context.Context, work func(credentials.Tx) error) error {
+	return fixture.store.InTransaction(ctx, func(transaction credentials.Tx) error {
+		if _, err := transaction.LockUserByID(ctx, mocks.MissingID); err != nil {
+			return err
+		}
+		return work(transaction)
+	})
 }

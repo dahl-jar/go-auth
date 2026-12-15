@@ -26,9 +26,6 @@ var RemoveUser string
 //go:embed queries/set_reset_link.sql
 var SetLink string
 
-//go:embed queries/set_refresh_session.sql
-var SetSession string
-
 //go:embed queries/seed_reset_links.sql
 var SeedLinks string
 

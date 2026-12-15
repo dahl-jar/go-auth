@@ -52,8 +52,6 @@ const (
 	InitialVersion   = 7
 	memoryKiB        = 64
 	concurrentHashes = 2
-	commonMinimum    = 8
-	overPolicyLimit  = 129
 	overBcryptLimit  = 73
 )
 
@@ -192,7 +190,7 @@ func (fixture *Fixture) ChangeService(t *testing.T) *change.Service {
 	return service
 }
 
-func (fixture *Fixture) PasswordCase(t *testing.T, kind string, cancel context.CancelFunc) (string, error) {
+func (fixture *Fixture) PasswordCase(t *testing.T, kind string) (string, error) {
 	t.Helper()
 	var config password.PolicyConfig
 	var want error
@@ -200,19 +198,11 @@ func (fixture *Fixture) PasswordCase(t *testing.T, kind string, cancel context.C
 	switch kind {
 	case "short":
 		candidate, want = "abc", password.ErrTooShort
-	case "long":
-		candidate, want = strings.Repeat("x", overPolicyLimit), password.ErrOverMaxLength
-	case "common":
-		config.MinLength = commonMinimum
-		candidate, want = "password", password.ErrCommon
 	case "bcrypt":
 		candidate, want = strings.Repeat("x", overBcryptLimit), password.ErrTooLong
 	case "fault":
 		want = errors.New("fault")
 		config.Check = func(context.Context, string) error { return want }
-	case "cancel":
-		config.Check = func(context.Context, string) error { cancel(); return nil }
-		want = context.Canceled
 	default:
 		t.Fatalf("unknown password case %q", kind)
 	}

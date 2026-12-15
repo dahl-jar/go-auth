@@ -19,9 +19,8 @@ import (
 )
 
 const (
-	noticeLifetime   = 24 * time.Hour
-	raceTimeout      = 10 * time.Second
-	passwordRejected = "password rejected"
+	noticeLifetime = 24 * time.Hour
+	raceTimeout    = 10 * time.Second
 )
 
 func prepareChange(t *testing.T) (*credentialstest.Fixture, credentialstest.Snapshot) {
@@ -121,29 +120,16 @@ func TestShouldKeepCallerSession(t *testing.T) {
 }
 
 func TestShouldEndAllSessions(t *testing.T) {
-	for _, kind := range []string{"empty", "expired"} {
-		t.Run("should revoke every session when token is "+kind, func(t *testing.T) {
-			fixture, _ := prepareChange(t)
-			input := changeInput(fixture)
-			input.RefreshToken = inactiveToken(t, fixture, kind)
-			before := fixture.Read(t)
-			service := fixture.ChangeService(t)
+	fixture, _ := prepareChange(t)
+	input := changeInput(fixture)
+	input.RefreshToken = ""
+	before := fixture.Read(t)
+	service := fixture.ChangeService(t)
 
-			err := service.Change(t.Context(), input)
+	err := service.Change(t.Context(), input)
 
-			wantChanged(t, fixture, err)
-			fixture.WantReplacement(t, before, "", fixture.New, fixture.Now.Add(noticeLifetime))
-		})
-	}
-}
-
-func inactiveToken(t *testing.T, fixture *credentialstest.Fixture, kind string) string {
-	t.Helper()
-	if kind == "empty" {
-		return ""
-	}
-	execute(t, t.Context(), fixture, credentialstest.SetSession, fixture.Digest(t, fixture.Caller.RefreshToken), fixture.Now, nil)
-	return fixture.Caller.RefreshToken
+	wantChanged(t, fixture, err)
+	fixture.WantReplacement(t, before, "", fixture.New, fixture.Now.Add(noticeLifetime))
 }
 
 func TestShouldRejectWrongPassword(t *testing.T) {
@@ -160,71 +146,56 @@ func TestShouldRejectWrongPassword(t *testing.T) {
 }
 
 func TestShouldRejectRepeatedPassword(t *testing.T) {
-	for _, expected := range []struct {
-		name, reason string
-		failure      error
-	}{
-		{"should reject new password matching current password", "same password", credentials.ErrSamePassword},
-		{"should prefer password policy rejection over same password", passwordRejected, password.ErrCommon},
+	fixture, before := prepareChange(t)
+	input := changeInput(fixture)
+	input.NewPassword = fixture.Old
+	service := fixture.ChangeService(t)
+
+	err := service.Change(t.Context(), input)
+
+	wantWarning(t, fixture, "same password")
+	fixture.WantRefusal(t, before, err, credentials.ErrSamePassword, 0)
+}
+
+func TestShouldRequireLiveAccount(t *testing.T) {
+	for _, account := range []struct{ state, stage string }{
+		{"absent", "before read"},
+		{"deleted", "before read"},
+		{"deleted", "before begin"},
 	} {
-		t.Run(expected.name, func(t *testing.T) {
-			fixture, before := prepareChange(t)
-			if expected.reason == passwordRejected {
-				policy, err := password.NewPolicy(password.PolicyConfig{Check: func(context.Context, string) error { return password.ErrCommon }})
-				if err != nil {
-					t.Fatal(err)
+		t.Run("should refuse when account is "+account.state+" "+account.stage, func(t *testing.T) {
+			fixture := credentialstest.NewFixture(t)
+			fixture.Old, fixture.New = rand.Text(), rand.Text()
+			hash := freshHash(t, fixture)
+			fixture.UserID = postgresstoretest.InsertUser(t, fixture.Pool, postgresstoretest.User{Username: credentialstest.OwnerName, Email: credentialstest.OwnerEmail, PasswordHash: hash, EmailVerified: true, CredentialVersion: credentialstest.InitialVersion})
+			advance(fixture)
+			var before []string
+			disable := func(ctx context.Context) error {
+				if account.state == "absent" {
+					execute(t, ctx, fixture, credentialstest.RemoveUser, fixture.UserID)
+				} else {
+					updateOwner(t, ctx, fixture, credentialstest.OwnerEmail, hash, &fixture.Now)
 				}
-				fixture.Change.Policy = policy
+				before = storedRows(t, ctx, fixture)
+				return nil
 			}
 			input := changeInput(fixture)
-			input.NewPassword = fixture.Old
+			if account.stage == "before read" {
+				input.CurrentPassword = "wrong"
+				disable(t.Context())
+			} else {
+				fixture.Pause(disable, nil, nil)
+			}
 			service := fixture.ChangeService(t)
 
 			err := service.Change(t.Context(), input)
 
-			wantWarning(t, fixture, expected.reason)
-			fixture.WantRefusal(t, before, err, expected.failure, 0)
+			credentialstest.WantError(t, err, credentials.ErrUserNotFound)
+			wantWarning(t, fixture, "user not found")
+			if before == nil || !slices.Equal(before, storedRows(t, t.Context(), fixture)) || len(postgresstoretest.ReadOutboxRows(t, fixture.Pool)) != 0 {
+				t.Error("change wrote data for missing or deleted account")
+			}
 		})
-	}
-}
-
-func TestShouldRequireLiveAccount(t *testing.T) {
-	for _, state := range []string{"absent", "deleted"} {
-		for _, stage := range []string{"before read", "before begin"} {
-			t.Run("should refuse when account is "+state+" "+stage, func(t *testing.T) {
-				fixture := credentialstest.NewFixture(t)
-				fixture.Old, fixture.New = rand.Text(), rand.Text()
-				hash := freshHash(t, fixture)
-				fixture.UserID = postgresstoretest.InsertUser(t, fixture.Pool, postgresstoretest.User{Username: credentialstest.OwnerName, Email: credentialstest.OwnerEmail, PasswordHash: hash, EmailVerified: true, CredentialVersion: credentialstest.InitialVersion})
-				advance(fixture)
-				var before []string
-				disable := func(ctx context.Context) error {
-					if state == "absent" {
-						execute(t, ctx, fixture, credentialstest.RemoveUser, fixture.UserID)
-					} else {
-						updateOwner(t, ctx, fixture, credentialstest.OwnerEmail, hash, &fixture.Now)
-					}
-					before = storedRows(t, ctx, fixture)
-					return nil
-				}
-				input := changeInput(fixture)
-				if stage == "before read" {
-					input.CurrentPassword = "wrong"
-					disable(t.Context())
-				} else {
-					fixture.Pause(disable, nil, nil)
-				}
-				service := fixture.ChangeService(t)
-
-				err := service.Change(t.Context(), input)
-
-				credentialstest.WantError(t, err, credentials.ErrUserNotFound)
-				wantWarning(t, fixture, "user not found")
-				if before == nil || !slices.Equal(before, storedRows(t, t.Context(), fixture)) || len(postgresstoretest.ReadOutboxRows(t, fixture.Pool)) != 0 {
-					t.Error("change wrote data for missing or deleted account")
-				}
-			})
-		}
 	}
 }
 

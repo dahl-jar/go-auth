@@ -149,30 +149,8 @@ func (fixture credentialFixture) holdCredentialOwner(t *testing.T, ctx context.C
 	return holder
 }
 
-func (fixture *credentialFixture) changeLockedOwner(t *testing.T, ctx context.Context, holder pgx.Tx, state string) {
+func (fixture credentialFixture) wantOwner(t *testing.T, owner *credentials.StoredUser) {
 	t.Helper()
-	var err error
-	switch state {
-	case "changed":
-		fixture.user.hash = mocks.ReplacementHash
-		_, err = holder.Exec(ctx, mocks.ChangeUserHash, fixture.userID, fixture.user.hash)
-	case "deleted":
-		fixture.user.deleted = &fixture.accounts.now
-		_, err = holder.Exec(ctx, mocks.MarkUserDeleted, fixture.userID, fixture.accounts.now)
-	case "missing":
-		_, err = holder.Exec(ctx, mocks.DeleteOwner, fixture.userID)
-	}
-	check(t, err)
-}
-
-func (fixture credentialFixture) wantOwner(t *testing.T, owner *credentials.StoredUser, missing bool) {
-	t.Helper()
-	if missing {
-		if owner != nil {
-			t.Fatal("unexpected credential owner")
-		}
-		return
-	}
 	expected := credentials.StoredUser{ID: fixture.userID, Email: fixture.user.email, PasswordHash: fixture.user.hash, Deleted: fixture.user.deleted != nil}
 	if owner == nil || *owner != expected {
 		t.Fatalf("wrong credential owner for %d", fixture.userID)

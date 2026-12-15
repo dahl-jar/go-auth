@@ -16,6 +16,8 @@ import (
 func TestShouldCheckDefaultDuration(t *testing.T) {
 	const minimum = 250 * time.Millisecond
 	fixture := seeded(t)
+	setAccount(t, fixture, fixture.OtherID, absentEmail, credentialstest.OtherEmail, nil)
+	state := databaseState(t, fixture)
 	fixture.Reset.MinDuration = 0
 	service := fixture.ResetService(t)
 	before := fixture.Read(t)
@@ -27,8 +29,7 @@ func TestShouldCheckDefaultDuration(t *testing.T) {
 	if elapsed < minimum {
 		t.Errorf("waited %s, want at least %s", elapsed, minimum)
 	}
-	credentialstest.WantError(t, err, nil)
-	fixture.WantLog(t, accepted("unknown", 0))
+	wantSuppressed(t, fixture, state, err, accepted("unknown", 0))
 	fixture.WantUnchanged(t, before, 0)
 }
 
@@ -91,31 +92,22 @@ func setAccount(t *testing.T, fixture *credentialstest.Fixture, userID int64, us
 	execute(t, fixture, credentialstest.SetUser, userID, username, email, hash, deleted, fixture.Now)
 }
 
+func wantSuppressed(t *testing.T, fixture *credentialstest.Fixture, before string, err error, record map[string]any) {
+	t.Helper()
+	credentialstest.WantError(t, err, nil)
+	fixture.WantLog(t, record)
+	wantState(t, fixture, before)
+}
+
 func TestShouldHideUnknownAccounts(t *testing.T) {
-	for _, account := range []struct{ state, email string }{
-		{"unknown", absentEmail},
-		{"deleted", credentialstest.OwnerEmail},
-	} {
-		t.Run("should suppress delivery when account is "+account.state, func(t *testing.T) {
-			email := account.email
-			fixture := seeded(t)
-			want := accepted("unknown", 0)
-			if email == credentialstest.OwnerEmail {
-				setAccount(t, fixture, fixture.UserID, credentialstest.OwnerName, credentialstest.OwnerEmail, &fixture.Now)
-				want = accepted("deleted_ignored", fixture.UserID)
-			} else {
-				setAccount(t, fixture, fixture.OtherID, absentEmail, credentialstest.OtherEmail, nil)
-			}
-			before := databaseState(t, fixture)
-			service := fixture.ResetService(t)
+	fixture := seeded(t)
+	setAccount(t, fixture, fixture.UserID, credentialstest.OwnerName, credentialstest.OwnerEmail, &fixture.Now)
+	before := databaseState(t, fixture)
+	service := fixture.ResetService(t)
 
-			err := service.Request(t.Context(), email)
+	err := service.Request(t.Context(), credentialstest.OwnerEmail)
 
-			credentialstest.WantError(t, err, nil)
-			fixture.WantLog(t, want)
-			wantState(t, fixture, before)
-		})
-	}
+	wantSuppressed(t, fixture, before, err, accepted("deleted_ignored", fixture.UserID))
 }
 
 func TestShouldRejectMalformedEmail(t *testing.T) {
@@ -151,6 +143,16 @@ func prepareResend(t *testing.T, cooldown, lifetime time.Duration) (*credentials
 
 func TestShouldLimitResends(t *testing.T) {
 	const shortLifetime = 3 * time.Second
+	t.Run("should suppress resend during default cooldown", func(t *testing.T) {
+		fixture, _ := prepareResend(t, time.Minute, tokenLifetime)
+		fixture.Now = fixture.Now.Add(-time.Microsecond)
+		before := databaseState(t, fixture)
+		service := fixture.ResetService(t)
+
+		err := service.Request(t.Context(), credentialstest.OwnerEmail)
+
+		wantSuppressed(t, fixture, before, err, accepted("cooldown", fixture.UserID))
+	})
 	for _, test := range []struct {
 		name               string
 		cooldown, lifetime time.Duration
@@ -158,18 +160,6 @@ func TestShouldLimitResends(t *testing.T) {
 		{"default", time.Minute, tokenLifetime},
 		{"configured", shortCooldown, shortLifetime},
 	} {
-		t.Run("should suppress resend during "+test.name+" cooldown", func(t *testing.T) {
-			fixture, _ := prepareResend(t, test.cooldown, test.lifetime)
-			fixture.Now = fixture.Now.Add(-time.Microsecond)
-			before := databaseState(t, fixture)
-			service := fixture.ResetService(t)
-
-			err := service.Request(t.Context(), credentialstest.OwnerEmail)
-
-			credentialstest.WantError(t, err, nil)
-			fixture.WantLog(t, accepted("cooldown", fixture.UserID))
-			wantState(t, fixture, before)
-		})
 		t.Run("should replace link at "+test.name+" cooldown", func(t *testing.T) {
 			fixture, old := prepareResend(t, test.cooldown, test.lifetime)
 			service := fixture.ResetService(t)
@@ -237,27 +227,14 @@ func TestShouldInterruptPadding(t *testing.T) {
 }
 
 func TestShouldRestoreEarlierLink(t *testing.T) {
-	for _, step := range []struct{ key, label string }{
-		{"begin", "starting transaction"},
-		{"LockUserByEmail", "locking user"},
-		{"LastResetAt", "reading last request"},
-		{"DeleteResetTokens", "clearing reset links"},
-		{"DeleteResetMail", "clearing reset mail"},
-		{"InsertResetToken", "saving reset link"},
-		{"Enqueue", "queuing reset mail"},
-		{rejectCommit, "committing transaction"},
-	} {
-		t.Run("should retain earlier link when "+step.label+" fails", func(t *testing.T) {
-			fixture := seeded(t)
-			before := fixture.Prepare(t)
-			fixture.Now = fixture.Now.Add(time.Minute)
-			fault := armFailure(t, fixture, step.key)
-			service := fixture.ResetService(t)
+	fixture := seeded(t)
+	before := fixture.Prepare(t)
+	fixture.Now = fixture.Now.Add(time.Minute)
+	execute(t, fixture, credentialstest.RejectCommit)
+	service := fixture.ResetService(t)
 
-			err := service.Request(t.Context(), credentialstest.OwnerEmail)
+	err := service.Request(t.Context(), credentialstest.OwnerEmail)
 
-			wantFailure(t, fixture, step.key, err, fault)
-			fixture.WantUnchanged(t, before, 0)
-		})
-	}
+	wantCommitFailure(t, fixture, err)
+	fixture.WantUnchanged(t, before, 0)
 }

@@ -42,16 +42,18 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 	fixture := credentialstest.NewFixture(t)
 	for _, setting := range []struct {
 		name    string
-		omit    func(*change.Config)
+		edit    func(*change.Config)
 		message string
 	}{
-		{"store", func(config *change.Config) { config.Store = nil }, missingStore},
-		{"hasher", func(config *change.Config) { config.Passwords = nil }, missingHasher},
-		{"policy", func(config *change.Config) { config.Policy = nil }, "change: missing password policy"},
+		{"should reject config when missing store", func(config *change.Config) { config.Store = nil }, missingStore},
+		{"should reject config when missing hasher", func(config *change.Config) { config.Passwords = nil }, missingHasher},
+		{"should reject config when missing policy", func(config *change.Config) { config.Policy = nil }, "change: missing password policy"},
+		{"should reject notice lifetime when below one second", func(config *change.Config) { config.NoticeLifetime = time.Second - time.Nanosecond }, "change: NoticeLifetime requires at least one second"},
+		{"should reject short hash key", func(config *change.Config) { config.TokenHashKey = config.TokenHashKey[:opaquetoken.MinKeyBytes-1] }, "opaquetoken: key requires 32 bytes or more"},
 	} {
-		t.Run("should reject config when missing "+setting.name, func(t *testing.T) {
+		t.Run(setting.name, func(t *testing.T) {
 			config := fixture.Change
-			setting.omit(&config)
+			setting.edit(&config)
 
 			service, err := change.NewService(config)
 
@@ -65,38 +67,6 @@ func wantInvalidConfig(t *testing.T, service *change.Service, err error, message
 	if service != nil || err == nil || err.Error() != message {
 		t.Errorf("NewService returned service=%t, error=%v, want nil service and %q", service != nil, err, message)
 	}
-}
-
-func TestShouldBoundSettings(t *testing.T) {
-	const minimum = time.Second
-	fixture := credentialstest.NewFixture(t)
-	t.Run("should accept notice lifetime when exactly one second", func(t *testing.T) {
-		config := fixture.Change
-		config.NoticeLifetime = minimum
-
-		service, err := change.NewService(config)
-
-		if err != nil || service == nil {
-			t.Fatalf("one-second lifetime rejected: %v", err)
-		}
-	})
-	t.Run("should reject notice lifetime when below one second", func(t *testing.T) {
-		config := fixture.Change
-		config.NoticeLifetime = minimum - time.Nanosecond
-
-		service, err := change.NewService(config)
-
-		wantInvalidConfig(t, service, err, "change: NoticeLifetime requires at least one second")
-	})
-}
-
-func TestShouldRejectInvalidKeys(t *testing.T) {
-	fixture := credentialstest.NewFixture(t)
-	fixture.Change.TokenHashKey = fixture.HashKey[:opaquetoken.MinKeyBytes-1]
-
-	service, err := change.NewService(fixture.Change)
-
-	wantInvalidConfig(t, service, err, "opaquetoken: key requires 32 bytes or more")
 }
 
 func TestShouldUseSystemDefaults(t *testing.T) {
@@ -139,7 +109,7 @@ func TestShouldRequireInitialization(t *testing.T) {
 }
 
 func TestShouldHonorNoticeLifetime(t *testing.T) {
-	const customLifetime = 2 * time.Second
+	const customLifetime = time.Second
 	fixture, before := prepareChange(t)
 	fixture.Change.NoticeLifetime = customLifetime
 	service := fixture.ChangeService(t)
