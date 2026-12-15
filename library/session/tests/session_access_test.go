@@ -17,7 +17,7 @@ func TestShouldLogoutOneSession(t *testing.T) {
 		err := fixture.service.Logout(t.Context(), original.RefreshToken)
 
 		testlogs.Must(t, err)
-		fixture.wantEvent(t, info, "logged out", "", 0, original.RefreshToken, testrows.TokenDigest(t, fixture.config.TokenHashKey, original.RefreshToken))
+		fixture.wantEvent(t, "INFO", "logged out", "", 0, original.RefreshToken, testrows.TokenDigest(t, fixture.config.TokenHashKey, original.RefreshToken))
 		fixture.wantSelectedLogout(t, fixture.clock.Now())
 	})
 	for _, name := range []string{"repeated"} {
@@ -42,7 +42,7 @@ func TestShouldRevokeOwnerSessions(t *testing.T) {
 	testlogs.Must(t, err)
 	fixture.wantOwnerRevoked(t, loggedOutAt, other)
 	fixture.wantAccessIsolation(t, prior, other)
-	fixture.wantEvent(t, info, "revoked sessions", "", fixture.userID, fixture.secrets(t, prior)...)
+	fixture.wantEvent(t, "INFO", "revoked sessions", "", fixture.userID, fixture.secrets(t, prior)...)
 }
 
 func TestShouldCheckLiveCredentials(t *testing.T) {

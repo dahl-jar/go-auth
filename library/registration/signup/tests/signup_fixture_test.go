@@ -183,12 +183,19 @@ func wantSignup(t *testing.T, fixture *registrationtest.Fixture, before registra
 	}
 }
 
-func seedNotice(t *testing.T, fixture *registrationtest.Fixture) {
+func registerAndExpect(t *testing.T, fixture *registrationtest.Fixture, outcome string) {
 	t.Helper()
 	before := fixture.Read(t)
 	service := fixture.NewSignup(t, nil)
+
 	err := service.Register(t.Context(), fixture.Input.Email)
-	wantSignup(t, fixture, before, registrationtest.Queued, err)
+
+	wantSignup(t, fixture, before, outcome, err)
+}
+
+func seedNotice(t *testing.T, fixture *registrationtest.Fixture) {
+	t.Helper()
+	registerAndExpect(t, fixture, registrationtest.Queued)
 	fixture.Advance(0)
 }
 
@@ -286,10 +293,11 @@ func wantCancelled(t *testing.T, fixture *registrationtest.Fixture, done <-chan 
 
 func failingSignup(t *testing.T) (*registrationtest.Fixture, *signup.Service, error) {
 	t.Helper()
+	const delay = 10 * time.Millisecond
 	fixture := registrationtest.NewFixture(t)
 	fixture.Signup.MinDuration = customWait
 	fault := errors.New("transaction unavailable")
-	store := &registrationtest.Store{BeforeTransaction: func(context.Context) error { time.Sleep(10 * time.Millisecond); return fault }}
+	store := &registrationtest.Store{BeforeTransaction: func(context.Context) error { time.Sleep(delay); return fault }}
 	service := fixture.NewSignup(t, store)
 	return fixture, service, fault
 }

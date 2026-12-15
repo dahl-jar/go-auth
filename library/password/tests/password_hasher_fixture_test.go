@@ -29,6 +29,8 @@ const (
 	defaultThreads = 4
 	boundaryMemory = 32
 	higherMemory   = 128
+	higherTime     = 2
+	higherThreads  = 2
 	extendedTime   = 7
 	saltBytes      = 16
 	keyBytes       = 32
@@ -182,6 +184,18 @@ func malformedHashes(input, stored string) []malformedHash {
 		{"should reject insufficient memory", withParameters("m=7,t=1,p=1")},
 		{"should reject noncanonical key", stored[:len(stored)-1] + "B"},
 		{"should reject short salt", strings.Replace(stored, salt, salt[:len(salt)-2], 1)},
+	}
+}
+
+func changedCosts() map[string]password.Config {
+	memory, iterations, threads := testsetup.FastPasswordConfig(), testsetup.FastPasswordConfig(), testsetup.FastPasswordConfig()
+	memory.Argon2MemoryKiB = higherMemory
+	iterations.Argon2Time = higherTime
+	threads.Argon2Threads = higherThreads
+	return map[string]password.Config{
+		"should replace changed memory":  memory,
+		"should replace changed time":    iterations,
+		"should replace changed threads": threads,
 	}
 }
 

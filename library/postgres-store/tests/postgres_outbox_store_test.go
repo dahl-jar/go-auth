@@ -2,6 +2,7 @@ package postgresstoretests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -166,6 +167,28 @@ func TestShouldKeepTheNewLease(t *testing.T) {
 
 	testlogs.Must(t, err)
 	fixture.wantRows(t, selected)
+}
+
+func TestShouldReturnWriteErrors(t *testing.T) {
+	for _, operation := range []string{"delete", "retry"} {
+		t.Run("should cancel "+operation, func(t *testing.T) {
+			fixture := newMailbox(t)
+			selected := fixture.leased(t)
+			ctx := canceled(fixture.ctx)
+			var err error
+
+			if operation == "delete" {
+				err = fixture.store.Delete(ctx, selected.ID)
+			} else {
+				err = fixture.store.Reschedule(ctx, selected.ID, selected.AttemptCount, retryDelay)
+			}
+
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s returned %v, want cancellation", operation, err)
+			}
+			fixture.wantRows(t, selected)
+		})
+	}
 }
 
 func TestShouldRejectUninitializedStore(t *testing.T) {

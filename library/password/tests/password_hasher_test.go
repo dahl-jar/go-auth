@@ -41,19 +41,28 @@ func TestShouldRequestReplacementForChangedCosts(t *testing.T) {
 
 		wantVerification(t, match, err, password.Match{Matches: true}, nil)
 	})
-	t.Run("should replace changed memory", func(t *testing.T) {
-		t.Parallel()
-		config := testsetup.FastPasswordConfig()
-		config.Argon2MemoryKiB = higherMemory
-		hasher := testsetup.NewPasswordHasher(t, config)
-		t.Run("should not replace on a mismatch", func(t *testing.T) {
-			wrong := input + mocks.Suffix
+	for name, config := range changedCosts() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hasher := testsetup.NewPasswordHasher(t, config)
+			t.Run("should request replacement on a match", func(t *testing.T) {
+				ctx := t.Context()
 
-			match, err := hasher.Verify(t.Context(), wrong, stored)
+				match, err := hasher.Verify(ctx, input, stored)
 
-			wantVerification(t, match, err, password.Match{}, nil)
+				wantVerification(t, match, err, password.Match{Matches: true, NeedsRehash: true}, nil)
+			})
+			if config.Argon2MemoryKiB == higherMemory {
+				t.Run("should not replace on a mismatch", func(t *testing.T) {
+					wrong := input + mocks.Suffix
+
+					match, err := hasher.Verify(t.Context(), wrong, stored)
+
+					wantVerification(t, match, err, password.Match{}, nil)
+				})
+			}
 		})
-	})
+	}
 }
 
 func TestShouldVerifySpringPasswords(t *testing.T) {
@@ -199,6 +208,7 @@ func TestShouldRefuseMalformedHashes(t *testing.T) {
 	encoded := bcryptHash(t, input)
 	for _, tc := range []malformedHash{
 		{"should reject an extra bcrypt byte", encoded + mocks.Suffix},
+		{"should reject an invalid bcrypt checksum", encoded[:len(encoded)-1] + "!"},
 		{"should reject an invalid bcrypt salt", springHeader + "!" + encoded[len(springHeader)+1:]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -286,20 +296,27 @@ func TestShouldRejectExcessiveStoredCosts(t *testing.T) {
 
 		wantVerification(t, match, err, password.Match{Matches: true}, nil)
 	})
+	t.Run("should reject time above the configured ceiling", func(t *testing.T) {
+		excessive := strings.Replace(own, "t=7", "t=8", 1)
+
+		match, err := extended.Verify(t.Context(), input, excessive)
+
+		wantVerification(t, match, err, password.Match{}, password.ErrHashMalformed)
+	})
 }
 
 func TestShouldCompareAbsentUsers(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	for _, example := range []struct {
 		name   string
 		bcrypt bool
 	}{
 		{"should compare with Argon2id", false}, {"should compare with bcrypt", true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(example.name, func(t *testing.T) {
 			t.Parallel()
 			config := testsetup.FastPasswordConfig()
-			config.WriteBcrypt = tc.bcrypt
+			config.WriteBcrypt = example.bcrypt
 			counter := countingHasher(t, config)
 			t.Run("should compare a password", func(t *testing.T) {
 				before := counter.starts

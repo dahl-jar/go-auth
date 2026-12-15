@@ -1,9 +1,11 @@
 package postgresstoretests
 
 import (
+	"context"
 	"testing"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
@@ -13,16 +15,36 @@ func TestShouldRejectUninitializedCredentialStore(t *testing.T) {
 	for name, store := range map[string]*postgresstore.CredentialStore{"nil": nil, "zero": {}} {
 		t.Run("should reject work for "+name+" canceled", func(t *testing.T) {
 			ctx := canceled(t.Context())
-			var result credentialWork
+			result := runCredentialWork(ctx, store)
 
-			result.owner, result.lookupError = store.UserByID(ctx, mocks.MissingID)
-			result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
-			result.count, result.purgeError = store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
-			result.transactionError = store.InTransaction(ctx, result.countCallback)
-
-			wantRejectedWork(t, result)
+			wantRejectedWork(t, result, wantUninitialized)
 		})
 	}
+}
+
+func TestShouldSkipUnavailableCredentialWork(t *testing.T) {
+	t.Run("should skip work for canceled", func(t *testing.T) {
+		fixture := newCredentialFixture(t)
+		ctx := canceled(fixture.accounts.ctx)
+
+		result := runCredentialWork(ctx, fixture.store)
+
+		wantRejectedWork(t, result, func(t *testing.T, err error) {
+			t.Helper()
+			testlogs.WantError(t, err, context.Canceled)
+		})
+	})
+}
+
+func runCredentialWork(ctx context.Context, store *postgresstore.CredentialStore) credentialWork {
+	var result credentialWork
+
+	result.owner, result.lookupError = store.UserByID(ctx, mocks.MissingID)
+	result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
+	result.count, result.purgeError = store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
+	result.transactionError = store.InTransaction(ctx, result.countCallback)
+
+	return result
 }
 
 type credentialWork struct {
@@ -41,12 +63,12 @@ func (result *credentialWork) countCallback(credentials.Tx) error {
 	return nil
 }
 
-func wantRejectedWork(t *testing.T, result credentialWork) {
+func wantRejectedWork(t *testing.T, result credentialWork, wantFailure func(*testing.T, error)) {
 	t.Helper()
-	wantUninitialized(t, result.lookupError)
-	wantUninitialized(t, result.attemptError)
-	wantUninitialized(t, result.purgeError)
-	wantUninitialized(t, result.transactionError)
+	wantFailure(t, result.lookupError)
+	wantFailure(t, result.attemptError)
+	wantFailure(t, result.purgeError)
+	wantFailure(t, result.transactionError)
 	if result.owner != nil {
 		t.Fatal("unexpected owner")
 	}

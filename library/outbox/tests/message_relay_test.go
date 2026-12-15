@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 	"github.com/dahl-jar/go-auth/library/outbox/tests/mocks"
 )
 
@@ -101,20 +103,26 @@ func TestShouldStopDuringClaim(t *testing.T) {
 }
 
 func TestShouldDrainDueMail(t *testing.T) {
-	t.Run("should publish with current key", func(t *testing.T) {
-		fixture := newFixture(t)
-		verification, notice, barrier := fixture.dueMail(t)
-		relay := fixture.newRelay(t)
+	for _, key := range []string{"current key", "previous key after rotation"} {
+		t.Run("should publish with "+key, func(t *testing.T) {
+			fixture := newFixture(t)
+			verification, notice, barrier := fixture.dueMail(t)
+			if key == "previous key after rotation" {
+				current := testsetup.RandomKey(t, opaquetoken.SealKeyBytes)
+				fixture.config.TokenSealKeys = append([][]byte{current}, fixture.config.TokenSealKeys...)
+			}
+			relay := fixture.newRelay(t)
 
-		fixture.start(t, relay.Run)
-		await(t, barrier.Ready(), fixture.done)
+			fixture.start(t, relay.Run)
+			await(t, barrier.Ready(), fixture.done)
 
-		fixture.wantVerificationHeld(t, verification)
+			fixture.wantVerificationHeld(t, verification)
 
-		barrier.Release()
+			barrier.Release()
 
-		fixture.wantDrained(t, verification, notice)
-	})
+			fixture.wantDrained(t, verification, notice)
+		})
+	}
 }
 
 func TestShouldDiscardExpiredMail(t *testing.T) {
@@ -129,6 +137,20 @@ func TestShouldDiscardExpiredMail(t *testing.T) {
 		fixture.wantStopped(t)
 		fixture.wantDiscarded(t, messageRow)
 	})
+}
+
+func TestShouldWarnWhenExpiredDeleteFails(t *testing.T) {
+	fixture := newFixture(t)
+	messageRow := expiredLink(t, fixture)
+	fixture.store.FaultPhase = mocks.DeleteEnter
+	relay := fixture.relayUntil(t, mocks.ClaimEnter, 2)
+
+	fixture.start(t, relay.Run)
+
+	fixture.wantStopped(t)
+	fixture.wantSent(t)
+	fixture.wantHeld(t, messageRow)
+	fixture.wantLogs(t, operationWarning(messageRow, "expired message not deleted"))
 }
 
 func TestShouldStopDuringExpiredDelete(t *testing.T) {
@@ -210,6 +232,20 @@ func TestShouldStopAfterCanceledSend(t *testing.T) {
 		fixture.start(t, relay.Run)
 
 		fixture.wantStopped(t)
+		fixture.wantCanceledSend(t, messageRow)
+	})
+
+	t.Run("should skip retry at parent deadline", func(t *testing.T) {
+		fixture := newFixture(t)
+		messageRow := fixture.link(t)
+		fixture.parent, fixture.cancel = context.WithTimeout(t.Context(), time.Second)
+		t.Cleanup(fixture.cancel)
+		fixture.publisher.OnPublish = failOnTimeout
+		relay := fixture.newRelay(t)
+
+		fixture.start(t, relay.Run)
+
+		fixture.wantResult(t, handshake, context.DeadlineExceeded)
 		fixture.wantCanceledSend(t, messageRow)
 	})
 }

@@ -146,18 +146,18 @@ func (fixture *relayFixture) start(t *testing.T, run func(context.Context) error
 
 func (fixture *relayFixture) wantStopped(t *testing.T) {
 	t.Helper()
-	fixture.wantResult(t, handshake)
+	fixture.wantResult(t, handshake, context.Canceled)
 }
 
-func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration) {
+func (fixture *relayFixture) wantResult(t *testing.T, limit time.Duration, want error) {
 	t.Helper()
 	select {
 	case <-fixture.done:
 	case <-time.After(limit):
 		t.Fatal("relay did not stop")
 	}
-	if !errors.Is(fixture.result, context.Canceled) {
-		t.Fatalf("relay returned %v, want %v", fixture.result, context.Canceled)
+	if !errors.Is(fixture.result, want) {
+		t.Fatalf("relay returned %v, want %v", fixture.result, want)
 	}
 	fixture.after = fixture.clock(t)
 	if fixture.stopPhase != "" && len(fixture.phase(fixture.stopPhase)) != fixture.stopCount {

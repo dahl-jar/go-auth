@@ -1,6 +1,7 @@
 package postgresstoretests
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"strings"
@@ -330,6 +331,23 @@ func TestShouldIgnoreMissingOwner(t *testing.T) {
 		token.revoked = &revocationTime
 		fixture.wantRows(t, token)
 	})
+}
+
+func TestShouldWaitForOwnerBeforeRevoking(t *testing.T) {
+	fixture := newSessionFixture(t)
+	ctx := fixture.bounded(t)
+	token := fixture.seed(t, fixture.userID)
+	holder, userID := fixture.holdOwner(t, ctx)
+
+	worker := testlocks.Start(t, ctx, func(ctx context.Context) error {
+		return fixture.revokeUserRefreshTokens(ctx, userID)
+	})
+	testlocks.WaitForBlocked(t, ctx, fixture.pool, testlocks.TransactionLockWait, worker.Done)
+	testlogs.Must(t, holder.Commit(ctx))
+
+	testlogs.Must(t, <-worker.Result)
+	token.revoked = &revocationTime
+	fixture.wantRows(t, token)
 }
 
 func TestShouldRotateOnce(t *testing.T) {

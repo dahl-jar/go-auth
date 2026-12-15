@@ -19,6 +19,7 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 	}{
 		{"should reject missing sessions", func(config *sessionhttp.Config) { config.Sessions = nil }, "sessionhttp: Sessions is required"},
 		{"should reject relative path", func(config *sessionhttp.Config) { config.RefreshPath = "relative" }, "sessionhttp: RefreshPath must start with /"},
+		{"should reject default mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteDefaultMode }, "sessionhttp: SameSite must be Strict or Lax"},
 		{"should reject none mode", func(config *sessionhttp.Config) { config.SameSite = http.SameSiteNoneMode }, "sessionhttp: SameSite must be Strict or Lax"},
 		{"should reject negative limit", func(config *sessionhttp.Config) { config.MaxBodyBytes = -1 }, "sessionhttp: MaxBodyBytes must be non-negative"},
 		{"should reject invalid access name", func(config *sessionhttp.Config) { config.AccessCookieName = "bad name" }, "sessionhttp: AccessCookieName must be a valid cookie name"},

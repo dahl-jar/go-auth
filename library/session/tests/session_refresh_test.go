@@ -3,6 +3,7 @@ package sessiontests
 import (
 	"crypto/rand"
 	"testing"
+	"time"
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
@@ -21,7 +22,7 @@ func TestShouldPreserveRefreshDeadline(t *testing.T) {
 			testlogs.Must(t, err)
 			fixture.wantClaims(t, rotated, fixture.user.CredentialVersion+1)
 			fixture.wantRotation(t, original, rotated, persistent)
-			fixture.wantEvent(t, info, "rotated refresh token", "", fixture.userID, fixture.secrets(t, original, rotated)...)
+			fixture.wantEvent(t, "INFO", "rotated refresh token", "", fixture.userID, fixture.secrets(t, original, rotated)...)
 		})
 	}
 }
@@ -48,6 +49,10 @@ func TestShouldRejectInactiveRefreshTokens(t *testing.T) {
 			fixture.clock.Advance(day)
 			return token
 		}, "token expired", true},
+		{"should reject an expired token", func(_ *testing.T, fixture *sessionFixture, token string) string {
+			fixture.clock.Advance(day + time.Second)
+			return token
+		}, "token expired", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := verifiedFixture(t)
@@ -65,7 +70,7 @@ func TestShouldRejectInactiveRefreshTokens(t *testing.T) {
 				if tc.loggedOwner {
 					ownerID = fixture.userID
 				}
-				fixture.wantEvent(t, warn, refreshWarning, tc.reason, ownerID, fixture.secrets(t, sibling, original)...)
+				fixture.wantEvent(t, "WARN", refreshWarning, tc.reason, ownerID, fixture.secrets(t, sibling, original)...)
 			}
 		})
 	}
@@ -78,7 +83,7 @@ func TestShouldRejectEmptyRefreshWithoutStorage(t *testing.T) {
 	grant, err := fixture.service.Refresh(t.Context(), "")
 
 	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
-	fixture.wantEvent(t, warn, refreshWarning, "empty token", 0)
+	fixture.wantEvent(t, "WARN", refreshWarning, "empty token", 0)
 }
 
 func TestShouldIgnoreEmptyLogoutWithoutStorage(t *testing.T) {
@@ -92,7 +97,7 @@ func TestShouldIgnoreEmptyLogoutWithoutStorage(t *testing.T) {
 }
 
 func TestShouldRollbackFailedRotation(t *testing.T) {
-	for _, tc := range []constraint{insertFailure, {"should roll back on link failure", "no_link", mocks.RequireUnlinked}} {
+	for _, tc := range []constraint{insertFailure, {"should roll back on link failure", "no_link", mocks.RequireUnlinked}, commitFailure} {
 		t.Run(tc.title, func(t *testing.T) {
 			fixture := verifiedFixture(t)
 			original := fixture.startSession(t, ordinary)
@@ -109,6 +114,26 @@ func TestShouldRollbackFailedRotation(t *testing.T) {
 }
 
 func TestShouldContainRefreshReplay(t *testing.T) {
+	t.Run("should contain replay after expiry", func(t *testing.T) {
+		fixture := verifiedFixture(t)
+		original := fixture.startSession(t, ordinary)
+		fixture.startSession(t, remember)
+		other := fixture.other(t)
+		rotatedAt := fixture.clock.Advance(time.Minute)
+		fixture.rotateSession(t, original)
+		replayedAt := original.RefreshExpiresAt.Add(time.Second)
+		fixture.clock.Set(replayedAt)
+
+		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+
+		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+		records := fixture.wantRows(t, 4)
+		if !records[0].revokedAt(rotatedAt) || !records[0].pointsTo(records[3]) || !records[1].revokedAt(replayedAt) || !records[3].revokedAt(replayedAt) || !records[2].active() || records[2].UserID != other.UserID {
+			t.Error("replay containment crossed owner or missed session")
+		}
+		fixture.clock.Set(rotatedAt)
+		fixture.wantAccessIsolation(t, original, other)
+	})
 	t.Run("should revoke sessions for deleted owner", func(t *testing.T) {
 		fixture := verifiedFixture(t)
 		first := fixture.startSession(t, ordinary)
@@ -121,7 +146,7 @@ func TestShouldContainRefreshReplay(t *testing.T) {
 
 		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
 		fixture.wantDeletedOwnerRevoked(t)
-		fixture.wantEvent(t, warn, refreshWarning, "token replay", fixture.userID, fixture.secrets(t, first)...)
+		fixture.wantEvent(t, "WARN", refreshWarning, "token replay", fixture.userID, fixture.secrets(t, first)...)
 	})
 }
 
@@ -137,7 +162,7 @@ func TestShouldExposeFailedReplayRevocation(t *testing.T) {
 
 	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
 	wantViolation(t, grant, err, testlocks.NoRevokeConstraint)
-	fixture.wantEvent(t, warn, refreshWarning, "token replay", fixture.userID)
+	fixture.wantEvent(t, "WARN", refreshWarning, "token replay", fixture.userID)
 	records := fixture.wantRows(t, 3)
 	if !records[1].active() || !records[2].active() {
 		t.Error("failed revocation persisted")

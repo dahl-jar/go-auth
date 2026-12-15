@@ -3,6 +3,7 @@ package verificationtests
 import (
 	"slices"
 	"testing"
+	"time"
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
@@ -10,14 +11,14 @@ import (
 	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
-func purgeBatch(t *testing.T) (*registrationtest.Fixture, registrationtest.Snapshot) {
+func purgeBatch(t *testing.T, age time.Duration) (*registrationtest.Fixture, registrationtest.Snapshot) {
 	t.Helper()
 	fixture := registrationtest.NewFixture(t)
 	fixture.Verification.PurgeBatch = 1
 	fixture.Seed(t, fixture.Input, link)
 	fixture.Seed(t, registrationtest.Other(), link)
 	want := fixture.Read(t)
-	fixture.Advance(registrationtest.Day)
+	fixture.Advance(age)
 
 	return fixture, want
 }
@@ -32,13 +33,13 @@ func afterPurge(want registrationtest.Snapshot) registrationtest.Snapshot {
 	return want
 }
 
-func wantPurge(t *testing.T, fixture *registrationtest.Fixture, count int64, err error) {
+func wantPurge(t *testing.T, fixture *registrationtest.Fixture, count int64, err error, expected int64) {
 	t.Helper()
 	testlogs.Must(t, err)
-	if count != 1 {
-		t.Fatalf("purged %d, want 1", count)
+	if count != expected {
+		t.Fatalf("purged %d, want %d", count, expected)
 	}
-	fixture.Expect(t, registrationtest.Purged(1))
+	fixture.Expect(t, registrationtest.Purged(expected))
 }
 
 func closedPool(t *testing.T) (*registrationtest.Fixture, *verification.Service, error) {

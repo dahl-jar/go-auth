@@ -73,6 +73,16 @@ func TestShouldOpenTokensAcrossKeyRotation(t *testing.T) {
 
 func TestShouldRejectInvalidSealedTokens(t *testing.T) {
 	t.Parallel()
+	t.Run("should describe the invalid token error", func(t *testing.T) {
+		t.Parallel()
+		const expected = "opaquetoken: sealed token invalid"
+
+		message := opaquetoken.ErrSealInvalid.Error()
+
+		if message != expected {
+			t.Fatalf("invalid token error = %q, want %q", message, expected)
+		}
+	})
 	sealer := testsetup.NewRandomTokenSealer(t)
 	sealed := sealer.Seal(opaquetoken.New(), mocks.Binding)
 

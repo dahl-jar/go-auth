@@ -109,7 +109,7 @@ func (fixture *relayFixture) interruptAfter(t *testing.T, signals ...<-chan stru
 
 func (fixture *relayFixture) wantInterrupted(t *testing.T) {
 	t.Helper()
-	fixture.wantResult(t, time.Second)
+	fixture.wantResult(t, time.Second, context.Canceled)
 	if len(fixture.phase(mocks.ClaimEnter)) != 1 {
 		t.Fatal("extra claim")
 	}

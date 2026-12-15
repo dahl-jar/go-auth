@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,18 @@ import (
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
+
+func TestShouldIssueSessionCookies(t *testing.T) {
+	fixture, userID, input := verifiedFixture(t)
+	body := strings.Replace(credentials(t, input), `,"remember":false`, "", 1)
+	loginRequest := newRequest(t, fixture, http.MethodPost, loginPath, body)
+
+	signedIn := sendRequest(t, fixture.client, loginRequest)
+
+	tokens := fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, time.Time{})
+	fixture.wantJar(t, protectedPath, map[string]string{accessName: tokens.access})
+	fixture.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
+}
 
 func TestShouldPreserveRememberedDeadline(t *testing.T) {
 	fixture, userID, first, expires := rememberedSession(t)
@@ -63,6 +76,15 @@ func TestShouldClearInvalidRefreshCookies(t *testing.T) {
 	rejected := fixture.postWithRefreshToken(t, "")
 
 	fixture.wantInvalidRefresh(t, rejected)
+}
+
+func TestShouldClearCookiesWithoutAnActiveSession(t *testing.T) {
+	fixture := newFixture(t, sessionhttp.Config{})
+
+	loggedOut := fixture.post(t, logout)
+
+	wantLogout(t, loggedOut)
+	fixture.wantQuiet(t)
 }
 
 func TestShouldEndAllUserSessions(t *testing.T) {

@@ -42,7 +42,7 @@ func (check *applicationCheck) wantResult(t *testing.T, ctx context.Context, err
 	if check.ctx != ctx || check.input != mocks.Mixed {
 		t.Error("Check received changed arguments")
 	}
-	if !errors.Is(err, check.result) || errors.Unwrap(err) != nil || err.Error() != check.result.Error() {
+	if !errors.Is(err, check.result) || (err != nil && (errors.Unwrap(err) != nil || err.Error() != check.result.Error())) {
 		t.Errorf("Validate = %v, want unchanged %v", err, check.result)
 	}
 }

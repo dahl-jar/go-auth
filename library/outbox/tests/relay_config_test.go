@@ -13,25 +13,20 @@ import (
 )
 
 func TestShouldRejectInvalidSettings(t *testing.T) {
-	for _, tc := range invalidSettings() {
-		t.Run("should reject "+tc.name, func(t *testing.T) {
-			config := newConfig(t)
-			tc.configure(&config)
-
-			relay, err := outbox.NewRelay(config)
-
-			wantInvalidSettings(t, relay, err, tc.reason)
-		})
-	}
+	settings := invalidSettings()
 	duration := time.Millisecond - time.Nanosecond
-	for _, tc := range shortDurations(duration) {
-		t.Run("should reject "+duration.String()+" "+tc.name, func(t *testing.T) {
+	for _, setting := range shortDurations(duration) {
+		setting.name = duration.String() + " " + setting.name
+		settings = append(settings, setting)
+	}
+	for _, setting := range settings {
+		t.Run("should reject "+setting.name, func(t *testing.T) {
 			config := newConfig(t)
-			tc.configure(&config)
+			setting.configure(&config)
 
 			relay, err := outbox.NewRelay(config)
 
-			wantInvalidSettings(t, relay, err, tc.reason)
+			wantInvalidSettings(t, relay, err, setting.reason)
 		})
 	}
 }

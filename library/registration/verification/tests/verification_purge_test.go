@@ -1,23 +1,36 @@
 package verificationtests
 
 import (
+	"context"
 	"crypto/rand"
 	"testing"
+	"time"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	registrationtest "github.com/dahl-jar/go-auth/library/registration/registration-test"
 )
 
 func TestShouldPurgeExpiredLinks(t *testing.T) {
-	for _, title := range []string{"should delete one at expiry"} {
-		t.Run(title, func(t *testing.T) {
-			fixture, before := purgeBatch(t)
+	for _, testCase := range []struct {
+		title string
+		age   time.Duration
+		count int64
+	}{
+		{"should keep both before expiry", registrationtest.Day - time.Microsecond, 0},
+		{"should delete one at expiry", registrationtest.Day, 1},
+	} {
+		t.Run(testCase.title, func(t *testing.T) {
+			fixture, before := purgeBatch(t, testCase.age)
 			t.Run("should respect the remaining batch", func(t *testing.T) {
-				want := afterPurge(before)
+				want := before
+				if testCase.count == 1 {
+					want = afterPurge(before)
+				}
 				service := fixture.NewVerification(t, nil)
 
 				count, err := service.PurgeExpired(t.Context())
 
-				wantPurge(t, fixture, count, err)
+				wantPurge(t, fixture, count, err, testCase.count)
 				wantSnapshot(t, fixture, want)
 			})
 		})
@@ -56,4 +69,20 @@ func TestShouldReturnStoreErrors(t *testing.T) {
 			fixture.Expect(t)
 		})
 	}
+	t.Run("should return cancellation without deleting links", func(t *testing.T) {
+		fixture := registrationtest.NewFixture(t)
+		fixture.Seed(t, fixture.Input, link)
+		fixture.Advance(registrationtest.Day)
+		before := fixture.Read(t)
+		service := fixture.NewVerification(t, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		count, err := service.PurgeExpired(ctx)
+
+		testlogs.WantError(t, err, context.Canceled)
+		wantZeroCount(t, count)
+		fixture.Expect(t)
+		wantSnapshot(t, fixture, before)
+	})
 }

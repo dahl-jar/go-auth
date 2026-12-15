@@ -79,7 +79,7 @@ func TestShouldUseDefaults(t *testing.T) {
 }
 
 func TestShouldRejectInvalidInput(t *testing.T) {
-	for label, name := range map[string]string{"short": shortName, "long": strings.Repeat("x", maxName+1), "spaced": "a b"} {
+	for label, name := range map[string]string{"short": shortName, "long": strings.Repeat("x", maxName+1), "spaced": "a b", "newline": "abc\n", "non-ASCII": "åbc"} {
 		t.Run("should reject "+label+" name before password", func(t *testing.T) {
 			fixture := registrationtest.NewFixture(t)
 			token := fixture.Seed(t, fixture.Input, link)
@@ -128,15 +128,21 @@ func TestShouldRefuseInvalidTokens(t *testing.T) {
 			fixture.Starts(t, 0)
 		})
 	}
-	for _, tc := range []struct {
-		state, reason string
+	for _, testCase := range []struct {
+		title, reason string
 		age           time.Duration
+		reserved      bool
 	}{
-		{"unknown", "token not found or account exists", 0},
-		{"at expiry", registrationtest.Expired, registrationtest.Day},
+		{"should reject unknown token before invalid credentials", "token not found or account exists", 0, false},
+		{"should reject at expiry token before invalid credentials", registrationtest.Expired, registrationtest.Day, false},
+		{"should reject past expiry token before invalid credentials", registrationtest.Expired, registrationtest.Day + time.Microsecond, false},
+		{"should reject past expiry token before reserved name", registrationtest.Expired, registrationtest.Day + time.Microsecond, true},
 	} {
-		t.Run("should reject "+tc.state+" token before invalid credentials", func(t *testing.T) {
-			fixture, input, want := invalidToken(t, tc.age)
+		t.Run(testCase.title, func(t *testing.T) {
+			fixture, input, want := invalidToken(t, testCase.age)
+			if testCase.reserved {
+				input.Username, input.Password = strings.ToUpper(fixture.Input.Username), fixture.Input.Password
+			}
 			store := &registrationtest.Store{}
 			service := fixture.NewVerification(t, store)
 
@@ -146,7 +152,7 @@ func TestShouldRefuseInvalidTokens(t *testing.T) {
 				t.Fatal("checked username for an invalid token")
 			}
 			wantPrivateInvalidToken(t, fixture, err, input, want)
-			wantRefusal(t, fixture, err, registration.ErrInvalidToken, tc.reason, want)
+			wantRefusal(t, fixture, err, registration.ErrInvalidToken, testCase.reason, want)
 		})
 	}
 	t.Run("should reject link expiring after hashing", func(t *testing.T) {

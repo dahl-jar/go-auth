@@ -3,13 +3,16 @@ package mocks
 import "strings"
 
 const (
-	Accent     = "é"
-	Suffix     = "x"
-	Listed     = "password"
-	Mixed      = " pAsSwOrD e\u0301 "
-	LongListed = "password123"
-	FirstEntry = "!@#$%^&*"
-	LastEntry  = "ятебялюблю"
+	Accent      = "é"
+	Suffix      = "x"
+	Listed      = "password"
+	Mixed       = " pAsSwOrD e\u0301 "
+	LongListed  = "password123"
+	FirstEntry  = "!@#$%^&*"
+	EntryPrefix = "georgeto"
+	Spaced      = " password "
+	MixedCase   = "pAsSwOrD"
+	LastEntry   = "ятебялюблю"
 )
 
 func Phrase() string {

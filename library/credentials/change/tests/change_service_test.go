@@ -135,6 +135,18 @@ func TestShouldKeepCallerSession(t *testing.T) {
 	})
 }
 
+func TestShouldEndAllSessions(t *testing.T) {
+	fixture, before := prepareChange(t)
+	input := changeInput(fixture)
+	input.RefreshToken = ""
+	service := fixture.ChangeService(t)
+
+	err := service.Change(t.Context(), input)
+
+	wantChanged(t, fixture, err)
+	fixture.WantReplacement(t, before, "", fixture.New, fixture.Clock.Now().Add(noticeLifetime))
+}
+
 func TestShouldRejectWrongPassword(t *testing.T) {
 	fixture, before := prepareChange(t)
 	input := changeInput(fixture)

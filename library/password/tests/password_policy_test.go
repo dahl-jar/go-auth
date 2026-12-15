@@ -37,6 +37,7 @@ func TestShouldRejectInvalidLengths(t *testing.T) {
 		want         string
 	}{
 		{"should reject a minimum below eight", minimum - 1, 0, low},
+		{"should reject a negative minimum", -1, 0, low},
 		{"should reject a negative maximum", 0, -1, "password: MaxLength must be nonnegative"},
 		{"should reject reversed bounds", minimum + 1, minimum, reversed},
 	} {
@@ -76,35 +77,19 @@ func TestShouldRejectUninitializedPolicy(t *testing.T) {
 
 func TestShouldCountUnicodeCodePoints(t *testing.T) {
 	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{})
-	for _, tc := range []policyCase{
+	runPolicyCases(t, policy, []policyCase{
 		{"should reject below minimum", strings.Repeat(mocks.Accent, defaultMin-1), password.ErrTooShort},
 		{"should accept minimum", strings.Repeat(mocks.Accent, defaultMin), nil},
 		{"should accept maximum", strings.Repeat(mocks.Accent, defaultMax), nil},
 		{"should reject above maximum", strings.Repeat(mocks.Accent, defaultMax+1), password.ErrOverMaxLength},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-
-			err := policy.Validate(ctx, tc.input)
-
-			wantValidation(t, err, tc.want)
-		})
-	}
+	})
 }
 
 func TestShouldAllowEqualLimits(t *testing.T) {
 	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{MinLength: minimum, MaxLength: minimum})
-	for _, tc := range []policyCase{
+	runPolicyCases(t, policy, []policyCase{
 		{"should accept exact length", strings.Repeat("~", minimum), nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-
-			err := policy.Validate(ctx, tc.input)
-
-			wantValidation(t, err, tc.want)
-		})
-	}
+	})
 }
 
 func TestShouldRejectListedPasswordsBeforeApplicationChecks(t *testing.T) {
@@ -136,18 +121,19 @@ func TestShouldRejectListedPasswordsBeforeApplicationChecks(t *testing.T) {
 
 func TestShouldSearchPasswordList(t *testing.T) {
 	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{MinLength: minimum, MaxLength: defaultMax})
-	for _, tc := range []policyCase{
+	runPolicyCases(t, policy, []policyCase{
 		{"should reject first entry", mocks.FirstEntry, password.ErrCommon},
 		{"should reject last entry", mocks.LastEntry, password.ErrCommon},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
+		{"should accept a prefix", mocks.EntryPrefix, nil},
+	})
+}
 
-			err := policy.Validate(ctx, tc.input)
-
-			wantValidation(t, err, tc.want)
-		})
-	}
+func TestShouldMatchOnlyWholePasswords(t *testing.T) {
+	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{MinLength: minimum})
+	runPolicyCases(t, policy, []policyCase{
+		{"should preserve spaces", mocks.Spaced, nil},
+		{"should preserve case", mocks.MixedCase, nil},
+	})
 }
 
 func TestShouldReturnApplicationResult(t *testing.T) {
@@ -165,6 +151,19 @@ func TestShouldReturnApplicationResult(t *testing.T) {
 			err := policy.Validate(ctx, mocks.Mixed)
 
 			check.wantResult(t, ctx, err)
+		})
+	}
+}
+
+func runPolicyCases(t *testing.T, policy *password.Policy, examples []policyCase) {
+	t.Helper()
+	for _, example := range examples {
+		t.Run(example.name, func(t *testing.T) {
+			ctx := t.Context()
+
+			err := policy.Validate(ctx, example.input)
+
+			wantValidation(t, err, example.want)
 		})
 	}
 }

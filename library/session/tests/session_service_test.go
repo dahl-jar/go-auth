@@ -2,6 +2,7 @@ package sessiontests
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestShouldUseDefaults(t *testing.T) {
 	if grant.RefreshExpiresAt.Before(before.Add(day)) || grant.RefreshExpiresAt.After(after.Add(day)) {
 		t.Errorf("refresh deadline = %v, want between %v and %v", grant.RefreshExpiresAt, before.Add(day), after.Add(day))
 	}
-	fixture.wantEvent(t, info, "logged in", "", fixture.userID, fixture.secrets(t, grant)...)
+	fixture.wantEvent(t, "INFO", "logged in", "", fixture.userID, fixture.secrets(t, grant)...)
 }
 
 func TestShouldIssueVerifiedSessions(t *testing.T) {
@@ -108,7 +109,7 @@ func TestShouldHideUnknownUsers(t *testing.T) {
 
 			fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
 			if tc.reason != "" {
-				fixture.wantEvent(t, warn, loginWarning, tc.reason, fixture.userID, tc.identifier, tc.plaintext, fixture.user.PasswordHash)
+				fixture.wantEvent(t, "WARN", loginWarning, tc.reason, fixture.userID, tc.identifier, tc.plaintext, fixture.user.PasswordHash)
 			}
 		})
 	}
@@ -131,7 +132,7 @@ func TestShouldCompareAbsentPasswords(t *testing.T) {
 
 			fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
 			testlogs.WantHashStarts(t, calls, 1)
-			fixture.wantEvent(t, warn, loginWarning, "user not found", 0, identifier, fixture.input.Password, fixture.user.PasswordHash)
+			fixture.wantEvent(t, "WARN", loginWarning, "user not found", 0, identifier, fixture.input.Password, fixture.user.PasswordHash)
 		})
 	}
 }
@@ -153,7 +154,7 @@ func TestShouldRequireVerifiedEmail(t *testing.T) {
 
 	fixture.wantDeniedLogin(t, grant, err, session.ErrEmailNotVerified)
 	fixture.wantOriginalHash(t)
-	fixture.wantEvent(t, warn, loginWarning, "email not verified", fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
+	fixture.wantEvent(t, "WARN", loginWarning, "email not verified", fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
 }
 
 func TestShouldUpgradeBcryptAtLogin(t *testing.T) {
@@ -161,9 +162,8 @@ func TestShouldUpgradeBcryptAtLogin(t *testing.T) {
 	fixture := legacyFixture(t, mocks.Bcrypt)
 	starts := fixture.probeHashes(t)
 
-	grant, err := fixture.service.Login(t.Context(), fixture.input)
+	grant := fixture.startSession(t, ordinary)
 
-	fixture.wantGrant(t, grant, err)
 	testlogs.WantHashStarts(t, *starts, verifyAndUpgrade)
 	fixture.wantClaims(t, grant, fixture.user.CredentialVersion)
 	if !strings.HasPrefix(fixture.wantMatchingPassword(t), "$argon2id$") {
@@ -197,7 +197,7 @@ func TestShouldAbortOnUpgradeFailure(t *testing.T) {
 }
 
 func TestShouldDiscardUncommittedSessions(t *testing.T) {
-	for _, tc := range []constraint{insertFailure} {
+	for _, tc := range []constraint{insertFailure, commitFailure} {
 		t.Run(tc.title, func(t *testing.T) {
 			fixture := legacyFixture(t, mocks.Bcrypt)
 			original := fixture.startSession(t, ordinary)
@@ -232,10 +232,28 @@ func TestShouldRejectChangedCredentials(t *testing.T) {
 			grant, err := fixture.service.Login(t.Context(), fixture.input)
 
 			fixture.wantDeniedLogin(t, grant, err, tc.want)
-			fixture.wantEvent(t, warn, loginWarning, tc.reason, fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
+			fixture.wantEvent(t, "WARN", loginWarning, tc.reason, fixture.userID, fixture.input.Identifier, fixture.input.Password, fixture.user.PasswordHash)
 			if !*updated || fixture.storedPasswordHash(t) != expected {
 				t.Error("login overwrote the concurrent update")
 			}
 		})
+	}
+}
+
+func TestShouldIssueOpaqueRefreshTokens(t *testing.T) {
+	const decodedLength = 32
+	fixture := verifiedFixture(t)
+	first := fixture.startSession(t, ordinary)
+
+	second := fixture.startSession(t, ordinary)
+
+	if first.RefreshToken == second.RefreshToken {
+		t.Error("repeated refresh token")
+	}
+	for _, token := range []string{first.RefreshToken, second.RefreshToken} {
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+		if err != nil || len(decoded) != decodedLength || len(token) != base64.RawURLEncoding.EncodedLen(decodedLength) {
+			t.Errorf("refresh token: got %d characters, want strict unpadded base64url for %d bytes", len(token), decodedLength)
+		}
 	}
 }

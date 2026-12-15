@@ -47,6 +47,18 @@ func TestShouldCopyTheKey(t *testing.T) {
 	wantDigest(t, digest, originalDigest)
 }
 
+func TestShouldMatchTheTokenDigest(t *testing.T) {
+	t.Parallel()
+	t.Run("should preserve a trailing space", func(t *testing.T) {
+		t.Parallel()
+		hasher := newHasher(t, mocks.HashKey(mocks.KeySize))
+
+		digest := hasher.Digest(mocks.Message + " ")
+
+		wantDigest(t, digest, mocks.SpacedDigest)
+	})
+}
+
 func TestShouldShareHasherAcrossGoroutines(t *testing.T) {
 	t.Parallel()
 	const workers = 8

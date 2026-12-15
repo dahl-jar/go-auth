@@ -38,18 +38,19 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 		event := wantCreated(t, fixture, want, fixture.Input)
 		fixture.Expect(t, registrationtest.Refused(registrationtest.VerificationBad, exhausted, 0), event)
 	})
-	for _, tc := range []struct {
+	for _, testCase := range []struct {
 		title          string
 		maximum, prior int
 		reject         bool
 	}{
+		{"should reject a used up link after a lower limit", limit, limit, true},
 		{"should cap attempts on fifth call", limit, limit + 1, true},
 		{"should accept tenth attempt by default", 0, defaultLimit - 1, false},
 	} {
-		t.Run(tc.title, func(t *testing.T) {
+		t.Run(testCase.title, func(t *testing.T) {
 			fixture := registrationtest.NewFixture(t)
-			other, input, reserved := attemptInputs(t, fixture, tc.maximum)
-			for range min(tc.prior, cmp.Or(tc.maximum, defaultLimit)) {
+			other, input, reserved := attemptInputs(t, fixture, testCase.maximum)
+			for range min(testCase.prior, cmp.Or(testCase.maximum, defaultLimit)) {
 				t.Run("should count a reserved name attempt", func(t *testing.T) {
 					want := afterAttempt(t, fixture, reserved.Token)
 					service := fixture.NewVerification(t, nil)
@@ -60,7 +61,7 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 					wantRefusal(t, fixture, err, registration.ErrUsernameTaken, registrationtest.Taken, want)
 				})
 			}
-			if tc.prior == limit+1 {
+			if testCase.prior == limit+1 {
 				t.Run("should count the first exhausted attempt", func(t *testing.T) {
 					want := afterAttempt(t, fixture, input.Token)
 					service := fixture.NewVerification(t, nil)
@@ -72,7 +73,18 @@ func TestShouldLimitVerifyAttempts(t *testing.T) {
 			}
 			want := fixture.Read(t)
 			service := fixture.NewVerification(t, nil)
-			if tc.reject {
+			if testCase.prior == limit {
+				t.Run("should reject under the lower limit", func(t *testing.T) {
+					fixture.Verification.MaxVerifyAttempts = lowerLimit
+					lower := fixture.NewVerification(t, nil)
+
+					err := lower.Verify(t.Context(), input)
+
+					testlogs.WantError(t, err, registration.ErrInvalidToken)
+					fixture.Expect(t, registrationtest.Refused(registrationtest.VerificationBad, exhausted, 0))
+				})
+			}
+			if testCase.reject {
 				t.Run("should reject at the attempt cap", func(t *testing.T) {
 					want.Tokens[0].Attempts = limit + 1
 

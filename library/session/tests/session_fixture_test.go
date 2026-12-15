@@ -31,11 +31,6 @@ const (
 
 const keySize = 32
 
-const (
-	info = "INFO"
-	warn = "WARN"
-)
-
 type sessionFixture struct {
 	pool    *pgxpool.Pool
 	config  session.Config
@@ -203,7 +198,10 @@ func (record row) matches(t *testing.T, grant session.Grant, issued, expires tim
 
 type constraint struct{ title, name, query string }
 
-var insertFailure = constraint{"should roll back on insert failure", "must_persist", mocks.RequirePersistent}
+var (
+	insertFailure = constraint{"should roll back on insert failure", "must_persist", mocks.RequirePersistent}
+	commitFailure = constraint{"should roll back on commit failure", "one_session", mocks.RequireUnique}
+)
 
 func wantViolation(t *testing.T, grant session.Grant, err error, name string) {
 	t.Helper()

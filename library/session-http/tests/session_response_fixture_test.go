@@ -118,6 +118,21 @@ func wantLogout(t *testing.T, got response) {
 	wantCookies(t, got, sessionhttp.Config{}, time.Time{})
 }
 
+func (fixture *sessionFixture) wantJar(t *testing.T, path string, want map[string]string) {
+	t.Helper()
+	request := newRequest(t, fixture, http.MethodGet, path, "")
+	cookies := fixture.client.Jar.Cookies(request.URL)
+	if len(cookies) != len(want) {
+		t.Fatalf("unexpected cookie count on %s", path)
+	}
+	for _, cookie := range cookies {
+		if value, ok := want[cookie.Name]; !ok || cookie.Value != value {
+			t.Fatalf("unexpected cookie on %s", path)
+		}
+		delete(want, cookie.Name)
+	}
+}
+
 func cookieDefaults(config sessionhttp.Config) sessionhttp.Config {
 	if config.AccessCookieName == "" {
 		config.AccessCookieName = accessName
