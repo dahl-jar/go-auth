@@ -3,7 +3,6 @@ package change
 import (
 	"cmp"
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -13,11 +12,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/password"
 )
 
-const (
-	refusedChangeEvent       = "refused password change"
-	missingUserReason        = "user not found"
-	credentialsChangedReason = "credentials changed"
-)
+const refusedChangeEvent = "refused password change"
 
 type Service struct {
 	config Config
@@ -48,7 +43,14 @@ func (service *Service) Change(ctx context.Context, input Input) error {
 		return credentials.ErrUninitialized
 	}
 	config := service.config
-	verifiedHash, err := service.verifyCurrent(ctx, input)
+	verifiedHash, err := credentials.VerifyCurrentPassword(ctx, credentials.PasswordCheck{
+		Users:           config.Store,
+		Passwords:       config.Passwords,
+		Logger:          config.Logger,
+		RefusedEvent:    refusedChangeEvent,
+		UserID:          input.UserID,
+		CurrentPassword: input.CurrentPassword,
+	})
 	if err != nil {
 		return err
 	}
@@ -64,33 +66,13 @@ func (service *Service) Change(ctx context.Context, input Input) error {
 		return service.replace(ctx, transaction, input.UserID, verifiedHash, newHash, keptTokenHash)
 	})
 	if err != nil {
-		if isChangeRefusal(result.Reason, err) {
+		if credentials.IsLockedRefusal(result.Reason, err) {
 			return credentials.LogRefused(ctx, config.Logger, refusedChangeEvent, result.Reason, input.UserID, err)
 		}
 		return err
 	}
 	credentials.LogAccepted(ctx, config.Logger, "changed password", result)
 	return nil
-}
-
-func (service *Service) verifyCurrent(ctx context.Context, input Input) (string, error) {
-	config := service.config
-	user, err := config.Store.UserByID(ctx, input.UserID)
-	if err != nil {
-		return "", err
-	}
-	if user == nil || user.Deleted {
-		return "", credentials.LogRefused(ctx, config.Logger, refusedChangeEvent, missingUserReason, input.UserID, credentials.ErrUserNotFound)
-	}
-	verifiedHash := user.PasswordHash
-	match, err := config.Passwords.Verify(ctx, input.CurrentPassword, verifiedHash)
-	if err != nil {
-		return "", err
-	}
-	if !match.Matches {
-		return "", credentials.LogRefused(ctx, config.Logger, refusedChangeEvent, "wrong password", input.UserID, credentials.ErrWrongPassword)
-	}
-	return verifiedHash, nil
 }
 
 func (service *Service) hashReplacement(ctx context.Context, input Input) (string, error) {
@@ -121,10 +103,10 @@ func (service *Service) replace(ctx context.Context, transaction credentials.Tx,
 		return credentials.Result{}, err
 	}
 	if user == nil || user.Deleted {
-		return credentials.Result{UserID: userID, Reason: missingUserReason}, credentials.ErrUserNotFound
+		return credentials.Result{UserID: userID, Reason: credentials.MissingUserReason}, credentials.ErrUserNotFound
 	}
 	if user.PasswordHash != verifiedHash {
-		return credentials.Result{UserID: userID, Reason: credentialsChangedReason}, credentials.ErrWrongPassword
+		return credentials.Result{UserID: userID, Reason: credentials.CredentialsChangedReason}, credentials.ErrWrongPassword
 	}
 	timestamp := credentials.NowUTC(service.config.Now)
 	if err := transaction.ReplacePasswordHash(ctx, userID, newHash); err != nil {
@@ -148,9 +130,4 @@ func (service *Service) replace(ctx context.Context, transaction credentials.Tx,
 		return credentials.Result{}, err
 	}
 	return credentials.Result{UserID: userID, Outcome: "password_changed"}, nil
-}
-
-func isChangeRefusal(reason string, err error) bool {
-	return (reason == missingUserReason && errors.Is(err, credentials.ErrUserNotFound)) ||
-		(reason == credentialsChangedReason && errors.Is(err, credentials.ErrWrongPassword))
 }

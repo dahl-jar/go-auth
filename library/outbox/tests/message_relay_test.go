@@ -368,3 +368,16 @@ func TestShouldInterruptPause(t *testing.T) {
 	fixture.wantRetry(t, messageRow, storeLimit)
 	fixture.wantLogs(t, warning(messageRow, unavailable), pauseLine(1))
 }
+
+func TestShouldSkipWithdrawnMail(t *testing.T) {
+	fixture := newFixture(t)
+	messageRow := fixture.link(t)
+	fixture.withdrawAfterClaim(t)
+	relay := fixture.newRelay(t)
+
+	fixture.start(t, relay.Run)
+
+	fixture.wantStopped(t)
+	fixture.wantSent(t)
+	fixture.wantLogs(t, noticeLine(messageRow, "message withdrawn"))
+}

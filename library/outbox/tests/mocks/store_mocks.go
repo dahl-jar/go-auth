@@ -66,6 +66,10 @@ func (store *Store) ClaimDue(ctx context.Context, hold outbox.Hold) (outbox.Clai
 	return event.Claim, event.Found, event.Err
 }
 
+func (store *Store) ConfirmClaim(ctx context.Context, messageID, attempt int64) (bool, error) {
+	return store.Base.ConfirmClaim(ctx, messageID, attempt)
+}
+
 func (store *Store) Delete(ctx context.Context, messageID int64) error {
 	event := Event{Phase: DeleteEnter, ID: messageID}
 	if event.Err = store.enter(ctx, event); event.Err == nil {

@@ -132,7 +132,7 @@ func (fixture *Fixture) WantReplacement(t *testing.T, before Snapshot, kept, sec
 	before.users[index] = owner
 	before.links = slices.DeleteFunc(slices.Clone(before.links), func(link testrows.ResetTokenRow) bool { return link.UserID == owner.ID })
 	fixture.expectRevocations(t, &before, kept, now)
-	before.expectNotice(t, actual, owner.Email, now, expiry)
+	before.expectNotice(t, actual, outbox.KindPasswordChanged, owner.Email, now, expiry)
 	actual.check(t, before)
 	fixture.checkSessions(t, kept)
 	fixture.login(t, owner.Email, secret, owner.ID)
@@ -161,7 +161,7 @@ func (fixture *Fixture) expectRevocations(t *testing.T, before *Snapshot, kept s
 	}
 }
 
-func (before *Snapshot) expectNotice(t *testing.T, actual Snapshot, email string, now, expiry time.Time) {
+func (before *Snapshot) expectNotice(t *testing.T, actual Snapshot, kind, email string, now, expiry time.Time) {
 	t.Helper()
 	before.mail = slices.DeleteFunc(slices.Clone(before.mail), func(row postgresstoretest.OutboxRow) bool {
 		return row.Kind == outbox.KindPasswordReset && row.Recipient == email
@@ -178,7 +178,7 @@ func (before *Snapshot) expectNotice(t *testing.T, actual Snapshot, email string
 			t.Fatal("notice was not inserted")
 		}
 	}
-	before.mail = append(before.mail, postgresstoretest.OutboxRow{ID: notice.ID, Kind: outbox.KindPasswordChanged, Recipient: email, CreatedAt: now, NextAttemptAt: now, ExpiresAt: expiry.Truncate(time.Microsecond)})
+	before.mail = append(before.mail, postgresstoretest.OutboxRow{ID: notice.ID, Kind: kind, Recipient: email, CreatedAt: now, NextAttemptAt: now, ExpiresAt: expiry.Truncate(time.Microsecond)})
 }
 
 func (fixture *Fixture) wantImmediateLink(t *testing.T, email string) {

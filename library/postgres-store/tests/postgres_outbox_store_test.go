@@ -220,3 +220,17 @@ func TestShouldRejectUninitializedStore(t *testing.T) {
 		})
 	}
 }
+
+func TestShouldRejectSupersededClaim(t *testing.T) {
+	fixture := newMailbox(t)
+	row := verificationRow(fixture.now)
+	row.AttemptCount = 2
+	selected := fixture.seed(t, row)
+
+	current, err := fixture.store.ConfirmClaim(fixture.ctx, selected.ID, selected.AttemptCount-1)
+
+	testlogs.Must(t, err)
+	if current {
+		t.Fatal("confirmed a superseded claim")
+	}
+}

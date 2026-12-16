@@ -68,11 +68,8 @@ func (relay *Relay) Run(ctx context.Context) error {
 		claim.Remaining -= time.Since(claimStarted)
 		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			relay.config.Logger.WarnContext(ctx, "outbox claim failed")
-			found = false
+			relay.claimFailed(ctx)
+			continue
 		}
 		if !found {
 			wait(ctx, relay.config.PollInterval)
@@ -87,6 +84,27 @@ func (relay *Relay) Run(ctx context.Context) error {
 	}
 }
 
+func (relay *Relay) claimFailed(ctx context.Context) {
+	if ctx.Err() == nil {
+		relay.config.Logger.WarnContext(ctx, "outbox claim failed")
+		wait(ctx, relay.config.PollInterval)
+	}
+}
+
+func (relay *Relay) confirmClaim(ctx context.Context, claim Claim) bool {
+	checkContext, cancel := context.WithTimeout(ctx, storeTimeout)
+	current, err := relay.config.Store.ConfirmClaim(checkContext, claim.Message.ID, claim.Attempt)
+	cancel()
+	if err != nil {
+		relay.claimFailed(ctx)
+		return false
+	}
+	if !current {
+		relay.config.Logger.InfoContext(ctx, "message withdrawn", messageKey, claim.Message.ID, kindKey, claim.Message.Kind)
+	}
+	return current
+}
+
 func wait(ctx context.Context, duration time.Duration) {
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
@@ -98,7 +116,7 @@ func wait(ctx context.Context, duration time.Duration) {
 
 func (relay *Relay) deliver(ctx context.Context, claim Claim, failures *int) error {
 	if claim.Remaining <= 0 {
-		return relay.remove(ctx, claim, "deleted expired message", "expired message not deleted")
+		return relay.removeExpired(ctx, claim)
 	}
 	if claim.SealedToken != nil {
 		token, err := relay.sealer.Open(claim.SealedToken, claim.Message.TokenBinding())
@@ -108,6 +126,22 @@ func (relay *Relay) deliver(ctx context.Context, claim Claim, failures *int) err
 		}
 		claim.Message.Token = token
 	}
+	started := time.Now()
+	if !relay.confirmClaim(ctx, claim) {
+		return ctx.Err()
+	}
+	claim.Remaining -= time.Since(started)
+	if claim.Remaining <= 0 {
+		return relay.removeExpired(ctx, claim)
+	}
+	return relay.send(ctx, claim, failures)
+}
+
+func (relay *Relay) removeExpired(ctx context.Context, claim Claim) error {
+	return relay.remove(ctx, claim, "deleted expired message", "expired message not deleted")
+}
+
+func (relay *Relay) send(ctx context.Context, claim Claim, failures *int) error {
 	publishContext, cancel := context.WithTimeout(ctx, min(relay.config.PublishTimeout, claim.Remaining))
 	err := relay.publish(publishContext, claim.Message)
 	publishError := publishContext.Err()

@@ -309,3 +309,17 @@ func (fixture *relayFixture) pauseSignals() (<-chan struct{}, <-chan struct{}) {
 	}
 	return retried, jittered
 }
+
+func (fixture *relayFixture) withdrawAfterClaim(t *testing.T) {
+	t.Helper()
+	fixture.stopAfter(mocks.ClaimEnter, 2)
+	stop := fixture.store.Observe
+	fixture.store.Observe = func(event mocks.Event) {
+		stop(event)
+		if event.Phase == mocks.ClaimExit && event.Found {
+			if err := fixture.store.Base.Delete(fixture.parent, event.Claim.Message.ID); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
