@@ -10,6 +10,7 @@ const (
 	KindSignupAttempt     = "signup_attempt"
 	KindPasswordReset     = "password_reset"
 	KindPasswordChanged   = "password_changed"
+	KindAccountDeleted    = "account_deleted"
 )
 
 type Message struct {

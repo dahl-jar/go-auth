@@ -1,10 +1,10 @@
 # go-auth library
 
-Go applications use go-auth for registration, email verification, password hashing, password reset and change, access tokens and sessions. The optional `postgresstore` package stores users, sessions, verification tokens, password reset tokens and outgoing messages in Postgres.
+Go applications use go-auth for registration, email verification, password hashing, password reset and change, account deletion, access tokens and sessions. The optional `postgresstore` package stores users, sessions, verification tokens, password reset tokens and outgoing messages in Postgres.
 
 ## Install
 
-Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/email-address`, `/credentials`, `/credentials/reset`, `/credentials/change`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/session-http`, `/outbox` or `/postgres-store`.
+Use Go 1.27.5 or later. Import packages from `github.com/dahl-jar/go-auth/library` with the suffix `/registration`, `/registration/signup`, `/registration/verification`, `/email-address`, `/credentials`, `/credentials/reset`, `/credentials/change`, `/credentials/deletion`, `/password`, `/access-token`, `/opaque-token`, `/session`, `/session-http`, `/outbox` or `/postgres-store`.
 
 ## Passwords
 
@@ -25,7 +25,7 @@ Rate-limit `Register` and `Verify` in the application, and schedule `PurgeExpire
 
 ## Outbox
 
-`Register`, `Request`, `Reset` and `Change` queue mail in the `outbox` table. Pass `Store`, `Publisher` and `TokenSealKeys` in `outbox.RelayConfig` to `outbox.NewRelay`, then call `Run(ctx)`. The application's publisher sends the mail:
+`Register`, `Request`, `Reset`, `Change` and `Delete` queue mail in the `outbox` table. Pass `Store`, `Publisher` and `TokenSealKeys` in `outbox.RelayConfig` to `outbox.NewRelay`, then call `Run(ctx)`. The application's publisher sends the mail:
 
 | Kind | Delivery |
 |---|---|
@@ -33,6 +33,7 @@ Rate-limit `Register` and `Verify` in the application, and schedule `PurgeExpire
 | `outbox.KindSignupAttempt` (`signup_attempt`) | Send a signup notice without a token to an existing account. |
 | `outbox.KindPasswordReset` (`password_reset`) | Send the token in a reset link to the recipient. |
 | `outbox.KindPasswordChanged` (`password_changed`) | Send a password change notice without a token after a reset or change. |
+| `outbox.KindAccountDeleted` (`account_deleted`) | Send an account deletion notice without a token to the account's email address. |
 
 Use the same list of 32-byte `TokenSealKeys` in `signup.Config`, `reset.Config` and `outbox.RelayConfig`. The first key encrypts new tokens, and every key in the list decrypts. To rotate, append the new key and deploy, then move it to the start and deploy again. Keep the old key until all verification and reset links issued with it expire.
 
@@ -98,6 +99,39 @@ Rate-limit all three calls in the application and schedule `resets.PurgeExpired(
 | `MinDuration` | 250 ms | Minimum time for a request with a valid email address. |
 | `MaxResetAttempts` | 10 | Attempts per token, including passwords that fail the policy check. |
 | `PurgeBatch` | 1000 | Expired tokens per batch. |
+
+## Account deletion
+
+Take the user ID from the authenticated session and ask the user to enter their current password again. Create the deletion service with its own store and the password hasher that password change uses:
+
+```go
+store := postgresstore.NewDeletionStore(pool)
+deletions, err := deletion.NewService(deletion.Config{
+    Store:     store,
+    Passwords: hasher,
+})
+if err != nil {
+    return err
+}
+```
+
+| Call | Result |
+|---|---|
+| `deletions.Delete(ctx, deletion.Input{UserID: userID, CurrentPassword: currentPassword})` | Marks the account as deleted, invalidates all access tokens and revokes every session. The same transaction deletes reset tokens and unsent reset mail and queues one deletion notice. |
+| `deletions.PurgeDeleted(ctx)` | Permanently deletes one batch of accounts whose grace period ended. Returns the count and error as `(int64, error)`. |
+
+Rate-limit `Delete` in the application. After `Delete` returns nil, the application clears its own cookies. The application schedules `PurgeDeleted` to run regularly.
+
+| Error | Cause |
+|---|---|
+| `credentials.ErrUserNotFound` | The account is missing or already deleted. |
+| `credentials.ErrWrongPassword` | The current password is wrong or the stored hash changed during the call. |
+
+| `deletion.Config` field | Default | Use |
+|---|---|---|
+| `GracePeriod` | 30 days | Time from deletion before the account qualifies for permanent removal. |
+| `NoticeLifetime` | 24 hours | Time from deletion until the notice expires. |
+| `PurgeBatch` | 1000 | Maximum number of accounts deleted per purge call. |
 
 ## HTTP sessions
 
@@ -180,7 +214,7 @@ For a new database, use `postgres-store/schema.sql`. For an older database, appl
 
 Stored emails in `app_user` must be lower case. `0002_registration.sql` converts them, and it fails when two rows differ only in case. Merge or delete one of those accounts first.
 
-Before enabling password reset or change on an existing database, apply `0003_password_reset.sql` to create `password_reset_token`. The upgrade takes a short lock on `app_user` for the foreign key with a 5 second lock timeout. If it times out, an operator runs it again. Before returning to an older version, delete the outbox rows of kind `password_reset` and `password_changed`.
+Before enabling password reset or change on an existing database, apply `0003_password_reset.sql` to create `password_reset_token`. The upgrade takes a short lock on `app_user` for the foreign key with a 5 second lock timeout. If it times out, an operator runs it again. Before returning to an older version, delete the outbox rows of kind `password_reset`, `password_changed` and `account_deleted`.
 
 Delete a rotated refresh token before its successor, or delete both in one statement.
 

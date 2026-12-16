@@ -1,7 +1,7 @@
 <h1 align="center">go-auth</h1>
 
 <p align="center">
-  Go library for registration, email verification, password hashing, password reset and change, access tokens and refresh sessions.
+  Go library for registration, email verification, password hashing, password reset and change, account deletion, access tokens and refresh sessions.
 </p>
 
 The application uses these packages:
@@ -15,6 +15,7 @@ flowchart LR
   App --> Verification[registration/verification]
   App --> Reset[credentials/reset]
   App --> Change[credentials/change]
+  App --> Deletion[credentials/deletion]
   App --> Outbox[outbox]
   Session --> Password[password]
   Session --> Access[access-token]
@@ -30,14 +31,18 @@ flowchart LR
   Reset --> Email
   Reset --> Credentials[credentials]
   Change --> Credentials
+  Deletion --> Credentials
   Reset --> Password
   Change --> Password
+  Deletion --> Password
   Reset --> Opaque
   Change --> Opaque
   Reset --> Outbox
   Change --> Outbox
+  Deletion --> Outbox
   Reset --> Store
   Change --> Store
+  Deletion --> Store
   Outbox --> Store
   Outbox --> Opaque
   Store --> Postgres[(Postgres)]
@@ -172,6 +177,12 @@ flowchart LR
   Replace --> Revoke[Revoke other sessions]
 ```
 
+## Account deletion
+
+When a signed-in user enters their current password, `Delete` marks the account as deleted and ends all sessions. The email address and username stay reserved until `PurgeDeleted` deletes the account.
+
+Settings and calls: [library/README.md](library/README.md#account-deletion).
+
 ## Sessions
 
 Go 1.27 · HMAC-SHA256 · slog
@@ -223,7 +234,7 @@ A refresh token stays active until it rotates, expires or the service revokes it
 flowchart LR
   Start([Login or Refresh]) --> Active[Active]
   Active --> Rotated["Rotated<br/>by a refresh"]
-  Active --> Revoked["Revoked by logout, revoke all,<br/>password reset or password change"]
+  Active --> Revoked["Revoked by logout, revoke all,<br/>password reset, password change or account deletion"]
   Active --> Expired["Expired<br/>when its lifetime ends"]
 ```
 
