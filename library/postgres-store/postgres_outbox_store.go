@@ -21,6 +21,9 @@ var _ outbox.Store = (*OutboxStore)(nil)
 //go:embed queries/outbox/claim_due_message.sql
 var claimDueMessage string
 
+//go:embed queries/outbox/confirm_claim.sql
+var confirmClaim string
+
 //go:embed queries/outbox/delete_outbox_message.sql
 var deleteOutboxMessage string
 
@@ -48,6 +51,15 @@ func (store *OutboxStore) ClaimDue(ctx context.Context, hold outbox.Hold) (outbo
 	message.ExpiresAt = message.ExpiresAt.UTC()
 	claim.Remaining = time.Duration(remainingMicroseconds) * time.Microsecond
 	return claim, true, nil
+}
+
+func (store *OutboxStore) ConfirmClaim(ctx context.Context, messageID, attempt int64) (bool, error) {
+	if store == nil || store.pool == nil {
+		return false, errUninitializedStore
+	}
+	var current bool
+	err := store.pool.QueryRow(ctx, confirmClaim, messageID, attempt).Scan(&current)
+	return current, err
 }
 
 func (store *OutboxStore) Delete(ctx context.Context, messageID int64) error {

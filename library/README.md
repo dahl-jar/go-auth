@@ -214,7 +214,7 @@ For a new database, use `postgres-store/schema.sql`. For an older database, appl
 
 Stored emails in `app_user` must be lower case. `0002_registration.sql` converts them, and it fails when two rows differ only in case. Merge or delete one of those accounts first.
 
-Before enabling password reset or change on an existing database, apply `0003_password_reset.sql` to create `password_reset_token`. The upgrade takes a short lock on `app_user` for the foreign key with a 5 second lock timeout. If it times out, an operator runs it again. Before returning to an older version, delete the outbox rows of kind `password_reset`, `password_changed` and `account_deleted`.
+Before enabling password reset, password change or account deletion on an existing database, apply `0003_password_reset.sql` to create `password_reset_token`. The upgrade takes a short lock on `app_user` for the foreign key with a 5 second lock timeout. If it times out, an operator runs it again. Before returning to a version without account deletion, delete the outbox rows of kind `account_deleted`. Before returning to a version without password reset, also delete the rows of kind `password_reset` and `password_changed`.
 
 Delete a rotated refresh token before its successor, or delete both in one statement.
 

@@ -27,6 +27,7 @@ type (
 	}
 	Store interface {
 		ClaimDue(ctx context.Context, hold Hold) (Claim, bool, error)
+		ConfirmClaim(ctx context.Context, messageID, attempt int64) (bool, error)
 		Delete(ctx context.Context, messageID int64) error
 		Reschedule(ctx context.Context, messageID, attempt int64, retryDelay time.Duration) error
 	}
