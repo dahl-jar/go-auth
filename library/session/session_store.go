@@ -47,8 +47,16 @@ type Tx interface {
 	ReplacePasswordHash(ctx context.Context, userID int64, passwordHash string) error
 }
 
+const redacted = "[redacted]"
+
 var _ slog.LogValuer = StoredUser{}
 
 func (user StoredUser) LogValue() slog.Value {
-	return slog.StringValue("[redacted]")
+	return slog.StringValue(redacted)
+}
+
+var _ slog.LogValuer = NewRefreshToken{}
+
+func (token NewRefreshToken) LogValue() slog.Value {
+	return slog.StringValue(redacted)
 }
