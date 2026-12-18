@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"log/slog"
 	"time"
 )
 
@@ -44,4 +45,10 @@ type Tx interface {
 	RevokeRefreshToken(ctx context.Context, tokenHash string, revokedAt time.Time) (bool, error)
 	RevokeUserRefreshTokens(ctx context.Context, userID int64, revokedAt time.Time) (bool, error)
 	ReplacePasswordHash(ctx context.Context, userID int64, passwordHash string) error
+}
+
+var _ slog.LogValuer = StoredUser{}
+
+func (user StoredUser) LogValue() slog.Value {
+	return slog.StringValue("[redacted]")
 }
