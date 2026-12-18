@@ -51,6 +51,24 @@ type Grant struct {
 	Persistent       bool
 }
 
+var _ slog.LogValuer = Config{}
+
+func (config Config) LogValue() slog.Value {
+	return slog.StringValue(redacted)
+}
+
+var _ slog.LogValuer = LoginInput{}
+
+func (input LoginInput) LogValue() slog.Value {
+	return slog.StringValue(redacted)
+}
+
+var _ slog.LogValuer = Grant{}
+
+func (grant Grant) LogValue() slog.Value {
+	return slog.StringValue(redacted)
+}
+
 type Service struct {
 	config Config
 	tokens *opaquetoken.Hasher
