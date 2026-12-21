@@ -18,5 +18,5 @@ type Decision struct {
 
 type Store interface {
 	Take(ctx context.Context, key string, limit Limit, now time.Time) (Decision, error)
-	DeleteFull(ctx context.Context, now time.Time, batch int) (int64, error)
+	DeleteFull(ctx context.Context, limits map[Action]Limit, now time.Time, batch int) (int64, error)
 }

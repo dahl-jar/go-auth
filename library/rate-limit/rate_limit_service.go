@@ -46,7 +46,7 @@ func (service *Service) PurgeExpired(ctx context.Context) (int64, error) {
 	if service == nil || service.config.Store == nil {
 		return 0, ErrUninitialized
 	}
-	count, err := service.config.Store.DeleteFull(ctx, service.nowUTC(), service.config.PurgeBatch)
+	count, err := service.config.Store.DeleteFull(ctx, service.config.Limits, service.nowUTC(), service.config.PurgeBatch)
 	if err != nil {
 		return 0, err
 	}

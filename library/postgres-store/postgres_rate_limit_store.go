@@ -41,9 +41,24 @@ func (store *RateLimitStore) Take(ctx context.Context, key string, limit ratelim
 	return ratelimit.Decision{Allowed: wait == 0, RetryAfter: time.Duration(wait)}, nil
 }
 
-func (store *RateLimitStore) DeleteFull(ctx context.Context, now time.Time, batch int) (int64, error) {
-	if store == nil {
+func (store *RateLimitStore) DeleteFull(ctx context.Context, limits map[ratelimit.Action]ratelimit.Limit, now time.Time, batch int) (int64, error) {
+	if store == nil || store.pool == nil {
 		return 0, errUninitializedStore
 	}
-	return deleteExpired(ctx, store.pool, deleteFullBuckets, now, batch)
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	actions := make([]string, 0, len(limits))
+	tokens := make([]int64, 0, len(limits))
+	periods := make([]int64, 0, len(limits))
+	for action, limit := range limits {
+		actions = append(actions, string(action))
+		tokens = append(tokens, limit.RefillTokens)
+		periods = append(periods, limit.RefillPeriod.Nanoseconds())
+	}
+	tag, err := store.pool.Exec(ctx, deleteFullBuckets, now, batch, actions, tokens, periods)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }

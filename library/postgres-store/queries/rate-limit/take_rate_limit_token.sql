@@ -1,14 +1,19 @@
 WITH spent AS (
-    INSERT INTO rate_limit_bucket AS bucket (bucket_key, taken_at_ns, debt, refill_tokens, refill_period_ns)
+    INSERT INTO rate_limit_bucket AS bucket (bucket_key, taken_at_ns, debt, debt_divisor, refill_tokens, refill_period_ns)
     VALUES (
         $1, EXTRACT(EPOCH FROM $5::TIMESTAMPTZ) * 1000000000,
-        $4::BIGINT::NUMERIC, $3::BIGINT, $4::BIGINT
+        1, 1, $3::BIGINT, $4::BIGINT
     )
     ON CONFLICT (bucket_key) DO UPDATE
     SET taken_at_ns = GREATEST(bucket.taken_at_ns, EXCLUDED.taken_at_ns),
-        debt = EXCLUDED.debt + GREATEST(0,
-            DIV(bucket.debt * EXCLUDED.refill_period_ns + bucket.refill_period_ns - 1, bucket.refill_period_ns) -
-            GREATEST(0, EXCLUDED.taken_at_ns - bucket.taken_at_ns) * EXCLUDED.refill_tokens),
+        (debt, debt_divisor) = (
+            SELECT DIV(remaining + scale, GCD(remaining, scale)), DIV(scale, GCD(remaining, scale))
+            FROM (
+                SELECT GREATEST(0, bucket.debt * EXCLUDED.refill_period_ns -
+                        GREATEST(0, EXCLUDED.taken_at_ns - bucket.taken_at_ns) * EXCLUDED.refill_tokens * bucket.debt_divisor) AS remaining,
+                    bucket.debt_divisor * EXCLUDED.refill_period_ns AS scale
+            ) AS refilled
+        ),
         refill_tokens = EXCLUDED.refill_tokens,
         refill_period_ns = EXCLUDED.refill_period_ns
     WHERE (
@@ -18,16 +23,16 @@ WITH spent AS (
                 'go_auth.retry_ns',
                 LEAST(
                     GREATEST(0, bucket.taken_at_ns - EXCLUDED.taken_at_ns) +
-                    DIV(excess + EXCLUDED.refill_tokens - 1, EXCLUDED.refill_tokens),
+                    DIV(excess + rate - 1, rate),
                     9223372036854775807::NUMERIC
                 )::BIGINT::TEXT,
                 TRUE
             ) IS NULL
         END
         FROM (
-            SELECT DIV(bucket.debt * EXCLUDED.refill_period_ns + bucket.refill_period_ns - 1, bucket.refill_period_ns) -
-                GREATEST(0, EXCLUDED.taken_at_ns - bucket.taken_at_ns) * EXCLUDED.refill_tokens -
-                ($2::BIGINT::NUMERIC - 1) * EXCLUDED.debt AS excess
+            SELECT (bucket.debt - ($2::BIGINT::NUMERIC - 1) * bucket.debt_divisor) * EXCLUDED.refill_period_ns -
+                GREATEST(0, EXCLUDED.taken_at_ns - bucket.taken_at_ns) * EXCLUDED.refill_tokens * bucket.debt_divisor AS excess,
+                bucket.debt_divisor * EXCLUDED.refill_tokens AS rate
         ) AS balance
     )
     RETURNING 0::BIGINT AS wait_ns

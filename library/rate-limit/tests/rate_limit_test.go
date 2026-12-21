@@ -165,6 +165,9 @@ func TestShouldPurgeWithServiceSettings(t *testing.T) {
 			count, err := service.PurgeExpired(t.Context())
 
 			testlogs.Must(t, err)
+			if login := fixture.store.Limits[ratelimit.ActionLogin]; login != singleToken() {
+				t.Fatalf("purge login limit %+v, want %+v", login, singleToken())
+			}
 			if count != row.count || fixture.store.Batch != row.expected || !fixture.store.DeletedAt.Equal(instant) {
 				t.Fatalf("purge got %d rows, batch %d at %v; want %d, %d at %v", count, fixture.store.Batch, fixture.store.DeletedAt, row.count, row.expected, instant)
 			}

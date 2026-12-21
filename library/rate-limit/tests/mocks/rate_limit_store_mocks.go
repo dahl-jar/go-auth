@@ -9,6 +9,7 @@ import (
 
 type ObservedStore struct {
 	Store              ratelimit.Store
+	Limits             map[ratelimit.Action]ratelimit.Limit
 	Key                string
 	Limit              ratelimit.Limit
 	TakenAt, DeletedAt time.Time
@@ -27,7 +28,8 @@ func (store *ObservedStore) Take(ctx context.Context, key string, limit ratelimi
 	return decision, err
 }
 
-func (store *ObservedStore) DeleteFull(ctx context.Context, now time.Time, batch int) (int64, error) {
+func (store *ObservedStore) DeleteFull(ctx context.Context, limits map[ratelimit.Action]ratelimit.Limit, now time.Time, batch int) (int64, error) {
+	store.Limits = limits
 	store.DeletedAt, store.Batch = now, batch
-	return store.Store.DeleteFull(ctx, now, batch)
+	return store.Store.DeleteFull(ctx, limits, now, batch)
 }

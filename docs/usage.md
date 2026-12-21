@@ -45,7 +45,7 @@ if err != nil {
 	return err
 }
 sessionConfig.LoginLimit = limits.Limit(ratelimit.ActionLogin)
-mux.Handle("/signup", limits.Limit(ratelimit.ActionSignup)(signupHandler))
+mux.Handle("POST /signup", originGuard(limits.Limit(ratelimit.ActionSignup)(signupHandler)))
 ```
 
 | Action | Default attempts per IPv4 address or IPv6 /64 | Restore one every |
