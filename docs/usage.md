@@ -1,6 +1,6 @@
 # Usage
 
-Each service package has `NewService(Config)`, and each config takes a store from `postgres-store`. The application must rate-limit every call that takes a password or an email address.
+Each service package has `NewService(Config)`, and each config takes a store from `postgres-store`. Go-auth limits login when you set `LoginLimit` and other [authentication routes](#rate-limits) when you wrap them with `Limit`.
 
 ## Registration
 
@@ -34,10 +34,35 @@ mux.Handle("/me", handlers.RequireUser(http.HandlerFunc(currentUser)))
 | `changes.Change(ctx, change.Input{UserID: id, CurrentPassword: current, NewPassword: password, RefreshToken: token})` | Sets the new password and ends the other sessions. |
 | `deletions.Delete(ctx, deletion.Input{UserID: id, CurrentPassword: current})` | Deletes the account and ends all sessions. |
 
+## Rate limits
+
+For an existing database, apply [0004_rate_limit.sql](../library/postgres-store/upgrades/0004_rate_limit.sql) after earlier upgrades. Before calling `sessionhttp.NewHandlers`, set `LoginLimit` in `sessionhttp.Config` and pass only trusted proxy ranges (`[]netip.Prefix`) to the limiter. Login counts a request after its origin, method and media type checks, and an application applies `Limit` after its own origin and method checks, because a counted request from another site costs the visitor an attempt. With no trusted range, the peer address counts. From a trusted peer, the first `X-Forwarded-For` address from the right that is outside the ranges counts. When a trusted proxy sends no usable `X-Forwarded-For`, the proxy's address counts and the limiter logs a warning with the reason. When attempts run out, the client receives HTTP 429 (`application/problem+json`) with the wait in `Retry-After` rounded up to whole seconds (minimum 1).
+
+```go
+store := postgresstore.NewRateLimitStore(pool)
+limits, err := ratelimit.NewService(ratelimit.Config{Store: store, TrustedProxies: trustedProxyPrefixes})
+if err != nil {
+	return err
+}
+sessionConfig.LoginLimit = limits.Limit(ratelimit.ActionLogin)
+mux.Handle("/signup", limits.Limit(ratelimit.ActionSignup)(signupHandler))
+```
+
+| Action | Default attempts per IPv4 address or IPv6 /64 | Restore one every |
+|---|---:|---:|
+| `ActionLogin` | 10 | 6 s |
+| `ActionSignup` | 5 | 60 s |
+| `ActionResend` | 3 | 300 s |
+| `ActionVerification` | 5 | 60 s |
+| `ActionResetRequest` | 3 | 300 s |
+| `ActionResetConfirm` | 5 | 60 s |
+| `ActionPasswordChange` | 5 | 60 s |
+| `ActionAccountDeletion` | 5 | 60 s |
+
 ## Mail
 
 The services queue mail in the `outbox` table. To send it, start `outbox.NewRelay` with the application's `Publisher` and call `Run(ctx)`. The publisher must accept a message more than once, because the relay retries until the message expires.
 
 ## Cleanup
 
-Schedule `PurgeExpired(ctx)` of the verification and reset services and `PurgeDeleted(ctx)` of the deletion service.
+Schedule `PurgeExpired(ctx)` of the verification, reset and rate-limit services and `PurgeDeleted(ctx)` of the deletion service.

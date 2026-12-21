@@ -19,6 +19,7 @@ type Config struct {
 	TrustedOrigins    []string
 	Logger            *slog.Logger
 	OnError           func(ctx context.Context, err error)
+	LoginLimit        func(http.Handler) http.Handler
 }
 
 type Handlers struct {

@@ -76,3 +76,16 @@ CREATE TABLE password_reset_token (
 
 CREATE INDEX idx_password_reset_token_user_issued ON password_reset_token (user_id, issued_at);
 CREATE INDEX idx_password_reset_token_expires ON password_reset_token (expires_at, token_hash);
+
+CREATE TABLE rate_limit_bucket (
+    bucket_key TEXT CONSTRAINT rate_limit_bucket_pkey PRIMARY KEY,
+    taken_at_ns NUMERIC NOT NULL,
+    debt NUMERIC NOT NULL CONSTRAINT chk_rate_limit_bucket_debt CHECK (debt > 0),
+    refill_tokens BIGINT NOT NULL CONSTRAINT chk_rate_limit_bucket_refill CHECK (refill_tokens > 0),
+    refill_period_ns BIGINT NOT NULL CONSTRAINT chk_rate_limit_bucket_period CHECK (refill_period_ns > 0),
+    full_at_ns NUMERIC GENERATED ALWAYS AS (
+        taken_at_ns + DIV(debt + refill_tokens - 1, refill_tokens)
+    ) STORED NOT NULL
+);
+
+CREATE INDEX idx_rate_limit_bucket_full ON rate_limit_bucket (full_at_ns, bucket_key);

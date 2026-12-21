@@ -35,7 +35,11 @@ func (handlers *Handlers) Login() http.Handler {
 		}
 		handlers.writeGrant(writer, grant)
 	})
-	return handlers.guard(requireJSONPost(login))
+	var limited http.Handler = login
+	if handlers.config.LoginLimit != nil {
+		limited = handlers.config.LoginLimit(login)
+	}
+	return handlers.guard(requireJSONPost(limited))
 }
 
 func (handlers *Handlers) Refresh() http.Handler {
