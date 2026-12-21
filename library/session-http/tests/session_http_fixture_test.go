@@ -23,18 +23,23 @@ import (
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/password"
+	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
+	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
 	"github.com/dahl-jar/go-auth/library/session"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
 
 const (
 	loginPath      = "/login"
+	signupPath     = "/signup"
 	refreshPath    = "/sessions/"
 	refresh        = refreshPath + "refresh"
 	logout         = refreshPath + "logout"
 	logoutAll      = refreshPath + "all"
 	protectedPath  = "/me"
+	firstPeer      = "192.0.2.1:443"
+	secondPeer     = "192.0.2.2:443"
 	sessionLife    = 24 * time.Hour
 	rememberedLife = 30 * sessionLife
 	userIDBase     = 10
@@ -465,4 +470,26 @@ func (fixture *sessionFixture) twoUsers(t *testing.T, config sessionhttp.Config)
 	first := fixture.sessionWithCookies(t, userID, input, config)
 	second := fixture.sessionWithCookies(t, otherID, otherInput, config)
 	return userSession{userID, first}, userSession{otherID, second}
+}
+
+func (fixture *sessionFixture) limitedHandlers(t *testing.T) (*sessionhttp.Handlers, *ratelimit.Service) {
+	t.Helper()
+	const epochSeconds = 1800000000
+	const fractionalNanos = 123456789
+	clock := testsetup.NewClock(time.Unix(epochSeconds, fractionalNanos).UTC())
+	service, err := ratelimit.NewService(ratelimit.Config{
+		Store: postgresstore.NewRateLimitStore(fixture.pool), Now: clock.Now,
+		Logger: testlogs.NewJSONLogger(&fixture.logs, slog.LevelDebug),
+		Limits: map[ratelimit.Action]ratelimit.Limit{ratelimit.ActionLogin: {Capacity: 1, RefillTokens: 1, RefillPeriod: time.Minute}},
+	})
+	must(t, err)
+	return fixture.buildHandlers(t, sessionhttp.Config{LoginLimit: service.Limit(ratelimit.ActionLogin)}), service
+}
+
+func clientRequest(t *testing.T, request *http.Request, peer string) *http.Request {
+	t.Helper()
+	client := httptest.NewRequestWithContext(t.Context(), request.Method, request.URL.String(), request.Body)
+	client.Header = request.Header.Clone()
+	client.RemoteAddr = peer
+	return client
 }

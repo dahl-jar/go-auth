@@ -12,6 +12,7 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
 
@@ -229,4 +230,70 @@ func TestShouldLimitDistinctLogoutTokens(t *testing.T) {
 		wantProblem(t, rejected, http.StatusBadRequest, "Too many refresh cookies", nil)
 		fixture.wantRenewable(t, tokens.refreshToken, userID)
 	})
+}
+
+func TestShouldCountLoginAfterRequestChecks(t *testing.T) {
+	fixture, userID, input := verifiedFixture(t)
+	_, other := fixture.seedOther(t)
+	handlers, _ := fixture.limitedHandlers(t)
+	loginHandler := handlers.Login()
+	body := credentials(t, input)
+	crossSite := clientRequest(t, fixture.crossSiteRequest(t, loginPath, body), firstPeer)
+	wrongMethod := clientRequest(t, newRequest(t, fixture, http.MethodGet, loginPath, ""), firstPeer)
+	wrongMedia := clientRequest(t, fixture.unsupportedRequest(t, input), firstPeer)
+	firstLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, body), firstPeer)
+	otherLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, other)), firstPeer)
+	secondLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, body), secondPeer)
+
+	crossSiteResponse := serveRequest(loginHandler, crossSite)
+	wrongMethodResponse := serveRequest(loginHandler, wrongMethod)
+	wrongMediaResponse := serveRequest(loginHandler, wrongMedia)
+	signedIn := serveRequest(loginHandler, firstLogin)
+	denied := serveRequest(loginHandler, otherLogin)
+	independent := serveRequest(loginHandler, secondLogin)
+
+	if crossSiteResponse.status != http.StatusForbidden {
+		t.Fatalf("cross-site got %d, want 403", crossSiteResponse.status)
+	}
+	if wrongMethodResponse.status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET got %d, want 405", wrongMethodResponse.status)
+	}
+	if wrongMediaResponse.status != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain got %d, want 415", wrongMediaResponse.status)
+	}
+	fixture.wantSessionGrant(t, signedIn, userID)
+	if denied.status != http.StatusTooManyRequests {
+		t.Fatalf("other account got %d, want 429", denied.status)
+	}
+	fixture.wantSessionGrant(t, independent, userID)
+}
+
+func TestShouldLeaveOtherRoutesUnlimited(t *testing.T) {
+	fixture, userID, input := verifiedFixture(t)
+	handlers, service := fixture.limitedHandlers(t)
+	loginRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)), firstPeer)
+	signedIn := serveRequest(handlers.Login(), loginRequest)
+	tokens := fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, time.Time{})
+	signup := service.Limit(ratelimit.ActionSignup)(new(recordingHandler))
+	protected := handlers.RequireUser(new(recordingHandler))
+	signupRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, signupPath, ""), firstPeer)
+	accessRequest := clientRequest(t, fixture.withCookie(t, protectedPath, accessName, tokens.access), firstPeer)
+	refreshRequest := clientRequest(t, fixture.withCookie(t, refresh, refreshName, tokens.refreshToken), firstPeer)
+	logoutAllRequest := clientRequest(t, fixture.withCookie(t, logoutAll, accessName, tokens.access), firstPeer)
+	logoutRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, logout, ""), firstPeer)
+
+	registered := serveRequest(signup, signupRequest)
+	accessed := serveRequest(protected, accessRequest)
+	renewed := serveRequest(handlers.Refresh(), refreshRequest)
+	loggedOutAll := serveRequest(handlers.LogoutAll(), logoutAllRequest)
+	loggedOut := serveRequest(handlers.Logout(), logoutRequest)
+
+	if registered.status != http.StatusNoContent || accessed.status != http.StatusNoContent {
+		t.Fatalf("signup %d, protected %d; want 204", registered.status, accessed.status)
+	}
+	wantGrant(t, renewed, userID)
+	rotatedAccess, rotatedRefresh := wantCookies(t, renewed, sessionhttp.Config{}, time.Time{})
+	wantRotation(t, tokens, sessionTokens{rotatedAccess, rotatedRefresh})
+	wantLogout(t, loggedOutAll)
+	wantLogout(t, loggedOut)
 }

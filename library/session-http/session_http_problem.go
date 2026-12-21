@@ -2,43 +2,24 @@ package sessionhttp
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+
+	httpproblem "github.com/dahl-jar/go-auth/library/internal/http-problem"
 )
 
 const (
 	sessionCachePolicy = "no-store"
 	contentTypeHeader  = "Content-Type"
 	cacheControlHeader = "Cache-Control"
+	challengeHeader    = "WWW-Authenticate"
+	sessionChallenge   = "Session"
 )
 
-type problem struct {
-	Type   string `json:"type"`
-	Title  string `json:"title"`
-	Status int    `json:"status"`
-	Detail string `json:"detail"`
-}
-
 func writeProblem(writer http.ResponseWriter, status int, detail string) {
-	body := marshalScalarProblem(problem{
-		Type:   "about:blank",
-		Title:  http.StatusText(status),
-		Status: status,
-		Detail: detail,
-	})
-	header := writer.Header()
-	header.Set(contentTypeHeader, "application/problem+json")
-	header.Set(cacheControlHeader, sessionCachePolicy)
 	if status == http.StatusUnauthorized {
-		header.Set("WWW-Authenticate", "Session")
+		writer.Header().Set(challengeHeader, sessionChallenge)
 	}
-	writer.WriteHeader(status)
-	writeCommitted(writer, body)
-}
-
-func marshalScalarProblem(details problem) []byte {
-	body, _ := json.Marshal(details)
-	return body
+	httpproblem.Write(writer, status, detail)
 }
 
 func writeCommitted(writer http.ResponseWriter, body []byte) {
@@ -69,5 +50,5 @@ func (handlers *Handlers) fail(writer http.ResponseWriter, request *http.Request
 	if request.Context().Err() != nil {
 		return
 	}
-	writeProblem(writer, http.StatusInternalServerError, "An unexpected error occurred")
+	writeProblem(writer, http.StatusInternalServerError, httpproblem.InternalErrorDetail)
 }
