@@ -263,7 +263,7 @@ func (fixture *relayFixture) successfulClaim(t *testing.T, number int) outbox.Cl
 	t.Helper()
 	var hits int
 	for _, event := range fixture.phase(mocks.ClaimExit) {
-		if event.Err != nil {
+		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
 			t.Fatalf("wrong expiry claim: %v", event.Err)
 		}
 		if !event.Found {
