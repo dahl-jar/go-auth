@@ -1,0 +1,7 @@
+kind: go
+folder: library
+
+'on':
+  push:
+    ci:
+      - '**'
