@@ -67,14 +67,15 @@ func (service *Service) Request(ctx context.Context, email string) error {
 	result, err := credentials.RunTransaction(ctx, service.config.Store.InTransaction, func(transaction credentials.Tx) (credentials.Result, error) {
 		return service.request(ctx, transaction, normalized)
 	})
+	remaining := service.config.MinDuration - time.Since(start)
 	if err == nil {
 		credentials.LogAccepted(ctx, service.config.Logger, "accepted password reset request", result)
 	}
-	return service.finishRequest(ctx, start, err)
+	return service.finishRequest(ctx, remaining, err)
 }
 
-func (service *Service) finishRequest(ctx context.Context, start time.Time, err error) error {
-	if remaining := service.config.MinDuration - time.Since(start); remaining > 0 {
+func (service *Service) finishRequest(ctx context.Context, remaining time.Duration, err error) error {
+	if remaining > 0 {
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {

@@ -1,7 +1,6 @@
 package signuptests
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,7 +139,7 @@ func verificationSignup(t *testing.T, email string) (*registrationtest.Fixture, 
 	return fixture, store, service
 }
 
-func wantQueuedVerification(t *testing.T, fixture *registrationtest.Fixture, store *registrationtest.Store, err error) registrationtest.Snapshot {
+func wantQueuedVerification(t *testing.T, fixture *registrationtest.Fixture, store *registrationtest.Store, err error) {
 	t.Helper()
 	testlogs.Must(t, err)
 	if ticks := fixture.Ticks.Load(); ticks != 1 {
@@ -150,17 +149,8 @@ func wantQueuedVerification(t *testing.T, fixture *registrationtest.Fixture, sto
 		t.Fatal("expected one enqueue without plaintext")
 	}
 	fixture.Starts(t, 0)
-	saved := fixture.Issuance(t, registrationtest.Snapshot{}, fixture.Input)
+	fixture.Issuance(t, registrationtest.Snapshot{}, fixture.Input)
 	fixture.Expect(t, accepted(registrationtest.LinkQueued, 0))
-	return saved
-}
-
-func wantPrivateToken(t *testing.T, saved registrationtest.Snapshot, tokenValue string) {
-	t.Helper()
-	mail := saved.Mail[0]
-	if tokenValue == "" || bytes.Contains(mail.SealedToken, []byte(tokenValue)) || strings.Contains(mail.Kind+mail.Recipient+saved.Tokens[0].Digest, tokenValue) {
-		t.Fatal("invalid verification token storage")
-	}
 }
 
 func wantSignup(t *testing.T, fixture *registrationtest.Fixture, before registrationtest.Snapshot, outcome string, err error) {
@@ -234,6 +224,7 @@ func newTimedRegistration(t *testing.T) timedRegistration {
 	fixture.Advance(time.Second)
 	before := fixture.Read(t)
 	fixture.Signup.MinDuration = 0
+	fixture.Signup.Logger = testlogs.NewDelayedLogger(fixture.Signup.Logger, customWait)
 	service := fixture.NewSignup(t, nil)
 
 	return timedRegistration{fixture, service, before}
@@ -241,8 +232,9 @@ func newTimedRegistration(t *testing.T) timedRegistration {
 
 func (fixture timedRegistration) wantResult(t *testing.T, err error, elapsed time.Duration) {
 	t.Helper()
-	if elapsed < defaultWait {
-		t.Fatalf("registration took %s, want at least %s", elapsed, defaultWait)
+	const minimum = defaultWait + customWait
+	if elapsed < minimum {
+		t.Fatalf("registration took %s, want at least %s", elapsed, minimum)
 	}
 	wantSignup(t, fixture.Fixture, fixture.before, registrationtest.LinkQueued, err)
 }
@@ -286,7 +278,7 @@ func wantCancelled(t *testing.T, fixture *registrationtest.Fixture, done <-chan 
 		t.Fatal("registration ignored cancellation")
 	}
 	worker.Wait()
-	fixture.Expect(t)
+	fixture.Expect(t, accepted(registrationtest.LinkQueued, 0))
 	fixture.Starts(t, 0)
 	fixture.Issuance(t, registrationtest.Snapshot{}, fixture.Input)
 }
