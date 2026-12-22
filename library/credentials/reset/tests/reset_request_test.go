@@ -16,11 +16,13 @@ import (
 )
 
 func TestShouldCheckDefaultDuration(t *testing.T) {
+	const delay = 40 * time.Millisecond
 	const minimum = 250 * time.Millisecond
 	fixture := seeded(t)
 	setAccount(t, fixture, fixture.OtherID, absentEmail, credentialstest.OtherEmail, nil)
 	state := databaseState(t, fixture)
 	fixture.Reset.MinDuration = 0
+	fixture.Reset.Logger = testlogs.NewDelayedLogger(fixture.Reset.Logger, delay)
 	service := fixture.ResetService(t)
 	before := fixture.Read(t)
 
@@ -28,8 +30,8 @@ func TestShouldCheckDefaultDuration(t *testing.T) {
 	err := service.Request(t.Context(), absentEmail)
 	elapsed := time.Since(start)
 
-	if elapsed < minimum {
-		t.Errorf("waited %s, want at least %s", elapsed, minimum)
+	if elapsed < minimum+delay {
+		t.Errorf("waited %s, want at least %s", elapsed, minimum+delay)
 	}
 	wantSuppressed(t, fixture, state, err, accepted("unknown", 0))
 	fixture.WantUnchanged(t, before, 0)

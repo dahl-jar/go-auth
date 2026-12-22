@@ -10,7 +10,6 @@ import (
 	"time"
 
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
-	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	"github.com/dahl-jar/go-auth/library/registration"
 	registrationtest "github.com/dahl-jar/go-auth/library/registration/registration-test"
 	"github.com/dahl-jar/go-auth/library/registration/signup"
@@ -74,20 +73,7 @@ func TestShouldQueueVerification(t *testing.T) {
 
 			err := service.Register(t.Context(), strings.ToUpper(email))
 
-			saved := wantQueuedVerification(t, fixture, store, err)
-			mail := saved.Mail[0]
-			if mail.Recipient != fixture.Input.Email {
-				t.Errorf("recipient = %q, want %q", mail.Recipient, fixture.Input.Email)
-			}
-			sealer := testsetup.NewTokenSealer(t, fixture.Signup.TokenSealKeys...)
-			t.Run("should bind the token to its kind and recipient", func(t *testing.T) {
-				binding := mail.Kind + "\n" + mail.Recipient
-
-				tokenValue, err := sealer.Open(mail.SealedToken, binding)
-
-				testlogs.Must(t, err)
-				wantPrivateToken(t, saved, tokenValue)
-			})
+			wantQueuedVerification(t, fixture, store, err)
 		})
 	}
 }

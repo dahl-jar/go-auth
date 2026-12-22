@@ -57,15 +57,15 @@ func (service *Service) Register(ctx context.Context, email string) error {
 	result, err := registration.RunTransaction(ctx, service.config.Store.InTransaction, func(transaction registration.Tx) (registration.Result, error) {
 		return service.register(ctx, transaction, email)
 	})
-	if err := service.finishRegistration(ctx, start, err); err != nil {
-		return err
+	remaining := service.config.MinDuration - time.Since(start)
+	if err == nil {
+		registration.LogAccepted(ctx, service.config.Logger, "accepted registration", result)
 	}
-	registration.LogAccepted(ctx, service.config.Logger, "accepted registration", result)
-	return nil
+	return service.finishRegistration(ctx, remaining, err)
 }
 
-func (service *Service) finishRegistration(ctx context.Context, start time.Time, err error) error {
-	if remaining := service.config.MinDuration - time.Since(start); remaining > 0 {
+func (service *Service) finishRegistration(ctx context.Context, remaining time.Duration, err error) error {
+	if remaining > 0 {
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {
