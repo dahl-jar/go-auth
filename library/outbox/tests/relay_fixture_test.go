@@ -119,6 +119,18 @@ func (fixture *relayFixture) stopAfter(phase string, count int) {
 	fixture.store.Observe = stopAt(fixture.cancel, phase, count)
 }
 
+func (fixture *relayFixture) stopAfterDelete() {
+	var deleted bool
+	fixture.store.Observe = func(event mocks.Event) {
+		if event.Phase == mocks.DeleteExit {
+			deleted = true
+		}
+		if deleted && event.Phase == mocks.ClaimEnter {
+			fixture.cancel()
+		}
+	}
+}
+
 func (fixture *relayFixture) newRelay(t *testing.T) *outbox.Relay {
 	t.Helper()
 	relay, err := outbox.NewRelay(fixture.config)
