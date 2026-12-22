@@ -259,12 +259,35 @@ func (fixture *relayFixture) longRetry(t *testing.T) row {
 	return fixture.seed(t, messageRow)
 }
 
+func (fixture *relayFixture) successfulClaim(t *testing.T, number int) outbox.Claim {
+	t.Helper()
+	var hits int
+	for _, event := range fixture.phase(mocks.ClaimExit) {
+		if event.Err != nil && !errors.Is(event.Err, context.Canceled) {
+			t.Fatalf("wrong expiry claim: %v", event.Err)
+		}
+		if !event.Found {
+			continue
+		}
+		hits++
+		if hits == number {
+			return event.Claim
+		}
+	}
+	t.Fatalf("missing successful claim %d", number)
+	return outbox.Claim{}
+}
+
 func (fixture *relayFixture) wantExpiryRetry(t *testing.T, messageRow row) {
 	t.Helper()
 	retry := fixture.event(t, mocks.RetryExit, 0)
-	claim := fixture.event(t, mocks.ClaimExit, 1).Claim
-	if retry.Err != nil || retry.Wait != time.Second || retry.ID != messageRow.ID || retry.Attempt != 1 || claim.Attempt != 2 || claim.Remaining > 0 {
+	if retry.Err != nil || retry.Wait != time.Second || retry.ID != messageRow.ID || retry.Attempt != 1 {
 		t.Fatal("wrong expiry retry")
+	}
+	const reclaimAttempt = 2
+	claim := fixture.successfulClaim(t, reclaimAttempt)
+	if claim.Message.ID != messageRow.ID || claim.Attempt != reclaimAttempt || claim.Remaining > 0 {
+		t.Fatal("wrong expiry claim")
 	}
 	fixture.wantSent(t, messageRow)
 	fixture.wantRows(t, 0)
@@ -282,6 +305,7 @@ func shortLink(t *testing.T, fixture *relayFixture) row {
 	t.Helper()
 	messageRow := mocks.Verification(fixture.now, fixture.sealer)
 	messageRow.ExpiresAt = fixture.now.Add(shortLife)
+	fixture.config.PollInterval = poll
 	fixture.config.PublishTimeout = sendLimit
 	fixture.publisher.OnPublish = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 	return fixture.seed(t, messageRow)

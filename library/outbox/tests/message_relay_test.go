@@ -303,7 +303,8 @@ func TestShouldClampJitter(t *testing.T) {
 func TestShouldReclaimAtExpiry(t *testing.T) {
 	fixture := newFixture(t)
 	messageRow := shortLink(t, fixture)
-	relay := fixture.relayUntil(t, mocks.ClaimEnter, 3)
+	fixture.stopAfterDelete()
+	relay := fixture.newRelay(t)
 
 	fixture.start(t, relay.Run)
 
