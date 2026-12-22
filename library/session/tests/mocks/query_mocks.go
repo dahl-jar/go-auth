@@ -11,9 +11,6 @@ var SoftDelete string
 //go:embed queries/require_persistent.sql
 var RequirePersistent string
 
-//go:embed queries/require_unique.sql
-var RequireUnique string
-
 //go:embed queries/require_unlinked.sql
 var RequireUnlinked string
 

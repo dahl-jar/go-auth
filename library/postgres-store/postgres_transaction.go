@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const rollbackTimeout = 5 * time.Second
+const transactionEndTimeout = 5 * time.Second
 
 func transact(ctx context.Context, pool *pgxpool.Pool, work func(transaction pgx.Tx) error) error {
 	if err := ctx.Err(); err != nil {
@@ -29,11 +29,13 @@ func transact(ctx context.Context, pool *pgxpool.Pool, work func(transaction pgx
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return transaction.Commit(ctx)
+	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), transactionEndTimeout)
+	defer cancel()
+	return transaction.Commit(commitCtx)
 }
 
 func rollback(ctx context.Context, transaction pgx.Tx) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), transactionEndTimeout)
 	defer cancel()
 	_ = transaction.Rollback(cleanup)
 }

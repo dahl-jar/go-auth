@@ -201,7 +201,7 @@ type constraint struct{ title, name, query string }
 
 var (
 	insertFailure = constraint{"should roll back on insert failure", "must_persist", mocks.RequirePersistent}
-	commitFailure = constraint{"should roll back on commit failure", "one_session", mocks.RequireUnique}
+	commitFailure = constraint{"should roll back on commit failure", "one_session", testlocks.RequireOneSession}
 )
 
 func wantViolation(t *testing.T, grant session.Grant, err error, name string) {
