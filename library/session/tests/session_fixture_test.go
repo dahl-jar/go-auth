@@ -109,10 +109,11 @@ func (fixture *sessionFixture) startSession(t *testing.T, persistent bool) sessi
 	return grant
 }
 
-func (fixture *sessionFixture) rotateSession(t *testing.T, grant session.Grant) {
+func (fixture *sessionFixture) rotateSession(t *testing.T, grant session.Grant) session.Grant {
 	t.Helper()
-	_, err := fixture.service.Refresh(t.Context(), grant.RefreshToken)
+	rotated, err := fixture.service.Refresh(t.Context(), grant.RefreshToken)
 	testlogs.Must(t, err)
+	return rotated
 }
 
 func (fixture *sessionFixture) exec(t *testing.T, query string, arguments ...any) {

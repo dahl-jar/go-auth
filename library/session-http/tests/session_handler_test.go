@@ -169,6 +169,7 @@ func TestShouldIgnoreCancelledFailures(t *testing.T) {
 func TestShouldReportFailedReplayRevocation(t *testing.T) {
 	fixture, userID, tokens := signedInFixture(t)
 	replay, cancelOnWrite := fixture.replayRequest(t, userID, tokens.refreshToken)
+	fixture.clock.Advance(time.Minute)
 
 	fixture.handlers.Refresh().ServeHTTP(cancelOnWrite, replay)
 

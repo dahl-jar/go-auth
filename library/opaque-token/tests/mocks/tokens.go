@@ -15,3 +15,5 @@ const (
 )
 
 func HashKey(size int) []byte { return bytes.Repeat([]byte{KeyByte}, size) }
+
+func DerivedToken() string { return "imXwQndHE-AB1aqiKqT2EBRMaA-IoNeuQR77uACe7xE" }

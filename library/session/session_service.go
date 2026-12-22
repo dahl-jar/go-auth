@@ -139,7 +139,7 @@ func (service *Service) Login(ctx context.Context, input LoginInput) (Grant, err
 		}
 		expires := now.Add(lifetime).Truncate(time.Microsecond)
 		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember}
-		grant, _, err = service.grant(ctx, transaction, newToken, user.CredentialVersion)
+		grant, _, err = service.grant(ctx, transaction, newToken, user.CredentialVersion, opaquetoken.New())
 		return err
 	})
 	if err != nil {
@@ -206,100 +206,26 @@ func (service *Service) confirm(ctx context.Context, transaction Tx, identifier 
 	return user, nil
 }
 
-func (service *Service) grant(ctx context.Context, transaction Tx, newToken NewRefreshToken, credentialVersion int) (Grant, int64, error) {
-	refreshToken := opaquetoken.New()
+func (service *Service) grant(ctx context.Context, transaction Tx, newToken NewRefreshToken, credentialVersion int, refreshToken string) (Grant, int64, error) {
 	newToken.TokenHash = service.tokens.Digest(refreshToken)
 	tokenID, err := transaction.InsertRefreshToken(ctx, newToken)
 	if err != nil {
 		return Grant{}, 0, err
 	}
-	accessToken, err := service.config.AccessTokens.Issue(newToken.UserID, credentialVersion)
-	if err != nil {
-		return Grant{}, 0, err
-	}
-	return Grant{UserID: newToken.UserID, AccessToken: accessToken, RefreshToken: refreshToken, RefreshExpiresAt: newToken.ExpiresAt, Persistent: newToken.Persistent}, tokenID, nil
+	grant, err := service.issueGrant(Grant{
+		UserID: newToken.UserID, RefreshToken: refreshToken,
+		RefreshExpiresAt: newToken.ExpiresAt, Persistent: newToken.Persistent,
+	}, credentialVersion)
+	return grant, tokenID, err
 }
 
-func (service *Service) Refresh(ctx context.Context, refreshToken string) (Grant, error) {
-	if refreshToken == "" {
-		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
-		return Grant{}, ErrInvalidRefreshToken
-	}
-	tokenHash := service.tokens.Digest(refreshToken)
-	var grant Grant
-	var replayOwnerID *int64
-	err := service.config.Store.InTransaction(ctx, func(transaction Tx) error {
-		var err error
-		grant, replayOwnerID, err = service.rotate(ctx, transaction, tokenHash)
-		return err
-	})
-	if replayOwnerID != nil {
-		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, *replayOwnerID, reasonKey, "token replay")
-		if err != nil {
-			return Grant{}, errors.Join(ErrInvalidRefreshToken, err)
-		}
-		return Grant{}, ErrInvalidRefreshToken
-	}
+func (service *Service) issueGrant(grant Grant, credentialVersion int) (Grant, error) {
+	accessToken, err := service.config.AccessTokens.Issue(grant.UserID, credentialVersion)
 	if err != nil {
 		return Grant{}, err
 	}
-	service.config.Logger.InfoContext(ctx, "rotated refresh token", userKey, grant.UserID)
+	grant.AccessToken = accessToken
 	return grant, nil
-}
-
-func (storedToken StoredRefreshToken) wasRotated() bool {
-	return storedToken.RevokedAt != nil && storedToken.ReplacedBy != nil
-}
-
-func (storedToken StoredRefreshToken) inactiveReason(now time.Time) string {
-	if storedToken.RevokedAt != nil {
-		return "token revoked"
-	}
-	if !now.Before(storedToken.ExpiresAt) {
-		return "token expired"
-	}
-	return ""
-}
-
-func (service *Service) rotate(ctx context.Context, transaction Tx, tokenHash string) (Grant, *int64, error) {
-	userID, credentialVersion, deleted, err := transaction.LockUserByRefreshTokenHash(ctx, tokenHash)
-	if errors.Is(err, ErrUserNotFound) {
-		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
-		return Grant{}, nil, ErrInvalidRefreshToken
-	}
-	if err != nil {
-		return Grant{}, nil, err
-	}
-	token, err := transaction.LockRefreshToken(ctx, tokenHash)
-	if errors.Is(err, ErrRefreshTokenNotFound) {
-		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, userID, reasonKey, "token not found")
-		return Grant{}, nil, ErrInvalidRefreshToken
-	}
-	if err != nil {
-		return Grant{}, nil, err
-	}
-	now := service.config.Now()
-	if token.wasRotated() {
-		_, err := transaction.RevokeUserRefreshTokens(ctx, userID, now)
-		return Grant{}, &userID, err
-	}
-	if deleted {
-		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, missingOwner)
-		return Grant{}, nil, ErrInvalidRefreshToken
-	}
-	if reason := token.inactiveReason(now); reason != "" {
-		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, userID, reasonKey, reason)
-		return Grant{}, nil, ErrInvalidRefreshToken
-	}
-	newToken := NewRefreshToken{UserID: userID, IssuedAt: now, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
-	grant, replacementID, err := service.grant(ctx, transaction, newToken, credentialVersion)
-	if err != nil {
-		return Grant{}, nil, err
-	}
-	if err := transaction.MarkRefreshTokenRotated(ctx, token.ID, replacementID, now); err != nil {
-		return Grant{}, nil, err
-	}
-	return grant, nil, nil
 }
 
 func (service *Service) Logout(ctx context.Context, refreshToken string) error {

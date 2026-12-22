@@ -1,6 +1,8 @@
 package opaquetokentests
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"log/slog"
 	"sync"
 	"testing"
@@ -88,6 +90,23 @@ func TestShouldOmitTheKeyFromLogs(t *testing.T) {
 	}
 }
 
+const derivationPurpose = "test purpose"
+
+func TestShouldSeparateDerivedTokensFromDigests(t *testing.T) {
+	t.Parallel()
+	hasher := newHasher(t, mocks.HashKey(mocks.KeySize))
+	digest, err := hex.DecodeString(hasher.Digest(derivationPurpose + "\n" + mocks.Message))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	derived := hasher.Derive(derivationPurpose, mocks.Message)
+
+	if derived != mocks.DerivedToken() || derived == base64.RawURLEncoding.EncodeToString(digest) {
+		t.Error("derived token changed or matched the digest")
+	}
+}
+
 func TestShouldPanicOnUninitializedHasher(t *testing.T) {
 	t.Parallel()
 	for name, hasher := range map[string]*opaquetoken.Hasher{"should panic on a nil hasher": nil, "should panic on a zero hasher": {}} {
@@ -95,7 +114,9 @@ func TestShouldPanicOnUninitializedHasher(t *testing.T) {
 			t.Parallel()
 
 			value := capturePanic(func() { hasher.Digest(mocks.Message) })
+			derived := capturePanic(func() { hasher.Derive(derivationPurpose, mocks.Message) })
 
+			wantPanic(t, derived, "opaquetoken: uninitialized hasher")
 			wantPanic(t, value, "opaquetoken: uninitialized hasher")
 		})
 	}
