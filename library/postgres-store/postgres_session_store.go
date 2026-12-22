@@ -63,7 +63,7 @@ var replacePasswordHash string
 
 func New(pool *pgxpool.Pool) *SessionStore { return &SessionStore{pool: pool} }
 func (store *SessionStore) InTransaction(ctx context.Context, work func(transaction session.Tx) error) error {
-	return pgx.BeginFunc(ctx, store.pool, func(transaction pgx.Tx) error {
+	return transact(ctx, store.pool, func(transaction pgx.Tx) error {
 		return work(sessionTx{tx: transaction})
 	})
 }

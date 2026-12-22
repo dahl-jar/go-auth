@@ -2,8 +2,10 @@ package opaquetoken
 
 import (
 	"bytes"
+	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -25,12 +27,25 @@ func NewHasher(key []byte) (*Hasher, error) {
 }
 
 func (hasher *Hasher) Digest(token string) string {
-	if hasher == nil || len(hasher.key) == 0 {
-		panic("opaquetoken: uninitialized hasher")
-	}
+	hasher.checkInitialized()
 	authenticator := hmac.New(sha256.New, hasher.key)
 	authenticator.Write([]byte(token))
 	return hex.EncodeToString(authenticator.Sum(nil))
+}
+
+func (hasher *Hasher) Derive(purpose, token string) string {
+	hasher.checkInitialized()
+	derived, err := hkdf.Key(sha256.New, hasher.key, nil, purpose+"\n"+token, tokenBytes)
+	if err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(derived)
+}
+
+func (hasher *Hasher) checkInitialized() {
+	if hasher == nil || len(hasher.key) == 0 {
+		panic("opaquetoken: uninitialized hasher")
+	}
 }
 
 func (hasher *Hasher) LogValue() slog.Value {

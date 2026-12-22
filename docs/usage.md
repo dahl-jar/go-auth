@@ -9,7 +9,7 @@ Each service package has `NewService(Config)`, and each config takes a store fro
 
 ## Sessions
 
-`session` issues an access token and a refresh token at login. A session lasts 24 hours, or 30 days when the user asks to be remembered. Whenever a client reuses an old refresh token, the service revokes all sessions of that user.
+`session` issues an access token and a refresh token at login. A session lasts 24 hours, or 30 days when the user asks to be remembered. For 10 seconds after rotation, reusing the old refresh token returns the session's current refresh token if the session is still active. Once those 10 seconds pass, reuse revokes all of the user's sessions.
 
 `session-http` has the HTTP handlers, and the application chooses the paths:
 
