@@ -1,4 +1,4 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
 	"context"
@@ -6,33 +6,34 @@ import (
 
 	"github.com/dahl-jar/go-auth/library/credentials"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
 func TestShouldRejectUninitializedCredentialStore(t *testing.T) {
 	for name, store := range map[string]*postgresstore.CredentialStore{"nil": nil, "zero": {}} {
 		t.Run("should reject work for "+name+" canceled", func(t *testing.T) {
-			ctx := canceled(t.Context())
+			ctx := postgresstoretest.Canceled(t.Context())
+
 			result := runCredentialWork(ctx, store)
 
-			wantRejectedWork(t, result, wantUninitialized)
+			wantRejectedWork(t, result, postgresstoretest.WantUninitialized)
 		})
 	}
 }
 
-func TestShouldSkipUnavailableCredentialWork(t *testing.T) {
-	t.Run("should skip work for canceled", func(t *testing.T) {
-		fixture := newCredentialFixture(t)
-		ctx := canceled(fixture.accounts.ctx)
+func TestShouldSkipCanceledCredentialWork(t *testing.T) {
+	fixture := newCredentialFixture(t)
+	ctx := postgresstoretest.Canceled(fixture.ctx)
 
-		result := runCredentialWork(ctx, fixture.store)
+	result := runCredentialWork(ctx, fixture.store)
 
-		wantRejectedWork(t, result, func(t *testing.T, err error) {
-			t.Helper()
-			testlogs.WantError(t, err, context.Canceled)
-		})
+	wantRejectedWork(t, result, func(t *testing.T, err error) {
+		t.Helper()
+		testlogs.WantError(t, err, context.Canceled)
 	})
 }
 
@@ -40,7 +41,7 @@ func runCredentialWork(ctx context.Context, store *postgresstore.CredentialStore
 	var result credentialWork
 
 	result.owner, result.lookupError = store.UserByID(ctx, mocks.MissingID)
-	result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, attemptLimit)
+	result.token, result.attemptError = store.MarkResetAttempt(ctx, mocks.FirstDigest, mocks.AttemptLimit)
 	result.count, result.purgeError = store.DeleteExpiredResetTokens(ctx, mocks.RegistrationTime(), 1)
 	result.transactionError = store.InTransaction(ctx, result.countCallback)
 
@@ -85,13 +86,13 @@ func wantRejectedWork(t *testing.T, result credentialWork, wantFailure func(*tes
 
 func TestShouldReturnCredentialReadErrors(t *testing.T) {
 	fixture := newCredentialFixture(t)
-	ctx := fixture.accounts.ctx
+	ctx := fixture.ctx
 	link := fixture.firstLink()
 	fixture.seedLinks(t, link)
 
 	err := fixture.withOwner(func(transaction credentials.Tx) error {
 		wantDatabaseError(t, transaction.InsertResetToken(ctx, link.userID, link.digest, link.mailID, link.issued, link.expires), mocks.DuplicateKey)
-		emailOwner, err := transaction.LockUserByEmail(ctx, fixture.user.email)
+		emailOwner, err := transaction.LockUserByEmail(ctx, fixture.user.Email)
 		wantDatabaseError(t, err, mocks.AbortedTransaction)
 		owner, err := transaction.LockUserByID(ctx, fixture.userID)
 		wantDatabaseError(t, err, mocks.AbortedTransaction)
@@ -110,10 +111,10 @@ func TestShouldReturnCredentialReadErrors(t *testing.T) {
 
 func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 	fixture := newCredentialFixture(t)
-	ctx := fixture.accounts.ctx
+	ctx := fixture.ctx
 	first, prior, foreign := fixture.links()
-	mailbox := outboxFixture{pool: fixture.accounts.pool}
-	reset := mailbox.seed(t, fixture.mail(outbox.KindPasswordReset))
+	reset := fixture.mail(outbox.KindPasswordReset)
+	reset.ID = postgresstoretest.InsertOutboxRow(t, fixture.pool, reset)
 	first.mailID = reset.ID
 	fixture.seedLinks(t, first, prior, foreign)
 	sessions := fixture.sessions(t)
@@ -123,13 +124,13 @@ func TestShouldRestoreCredentialsAfterRejectedNotice(t *testing.T) {
 		if err := fixture.replace(transaction); err != nil {
 			return err
 		}
-		_, err := transaction.Enqueue(ctx, registrationMessage(notice), []byte{}, notice.CreatedAt)
+		_, err := transaction.Enqueue(ctx, outbox.Message{Kind: notice.Kind, Recipient: notice.Recipient, ExpiresAt: notice.ExpiresAt}, []byte{}, notice.CreatedAt)
 		return err
 	})
 
-	wantConstraint(t, err, mocks.SealedCheck)
+	postgresstoretest.WantConstraint(t, err, mocks.SealedCheck)
 	fixture.wantAccounts(t)
 	fixture.wantSessions(t, sessions, mocks.Version)
 	fixture.wantLinks(t, first, prior, foreign)
-	mailbox.wantRows(t, reset)
+	testrows.WantOutboxRows(t, fixture.pool, reset)
 }

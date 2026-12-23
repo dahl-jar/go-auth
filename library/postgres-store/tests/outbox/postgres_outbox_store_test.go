@@ -1,4 +1,4 @@
-package postgresstoretests
+package outboxstoretests
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
@@ -27,7 +28,7 @@ func TestShouldClaimExpiredNotice(t *testing.T) {
 	result := fixture.claimDue(fixture.ctx)
 
 	selected = fixture.wantClaimedRow(t, result, selected, before)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }
 
 func TestShouldRejectEmptySealedToken(t *testing.T) {
@@ -40,7 +41,7 @@ func TestShouldRejectEmptySealedToken(t *testing.T) {
 	if !testlocks.HasConstraint(err, mocks.SealedCheck) {
 		t.Fatal("expected sealed token constraint violation")
 	}
-	fixture.wantRows(t)
+	testrows.WantOutboxRows(t, fixture.pool)
 }
 
 func TestShouldClaimAtBoundary(t *testing.T) {
@@ -64,7 +65,7 @@ func TestShouldWaitUntilDue(t *testing.T) {
 	result := fixture.claimDue(fixture.ctx)
 
 	wantEmptyClaim(t, result, nil)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }
 
 func TestShouldClaimOldestMailFirst(t *testing.T) {
@@ -76,7 +77,7 @@ func TestShouldClaimOldestMailFirst(t *testing.T) {
 	result := fixture.claimDue(fixture.ctx)
 
 	first = fixture.wantClaimedRow(t, result, first, before)
-	fixture.wantRows(t, selected, first, second)
+	testrows.WantOutboxRows(t, fixture.pool, selected, first, second)
 }
 
 func TestShouldSkipLockedMail(t *testing.T) {
@@ -91,7 +92,7 @@ func TestShouldSkipLockedMail(t *testing.T) {
 	other = fixture.wantClaimedRow(t, result, other, before)
 	err := transaction.Rollback(fixture.ctx)
 	testlogs.Must(t, err)
-	fixture.wantRows(t, selected, other)
+	testrows.WantOutboxRows(t, fixture.pool, selected, other)
 }
 
 func TestShouldGrowHold(t *testing.T) {
@@ -106,7 +107,7 @@ func TestShouldGrowHold(t *testing.T) {
 			result := fixture.claimDue(fixture.ctx)
 
 			selected = fixture.wantClaimedRow(t, result, selected, before)
-			fixture.wantRows(t, selected)
+			testrows.WantOutboxRows(t, fixture.pool, selected)
 		})
 	}
 }
@@ -114,12 +115,12 @@ func TestShouldGrowHold(t *testing.T) {
 func TestShouldReportClaimFailure(t *testing.T) {
 	fixture := newMailbox(t)
 	selected := fixture.seed(t, verificationRow(fixture.now))
-	ctx := canceled(fixture.ctx)
+	ctx := postgresstoretest.Canceled(fixture.ctx)
 
 	result := fixture.claimDue(ctx)
 
 	wantEmptyClaim(t, result, context.Canceled)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }
 
 func TestShouldDeleteOnlySelectedMail(t *testing.T) {
@@ -130,7 +131,7 @@ func TestShouldDeleteOnlySelectedMail(t *testing.T) {
 	err := fixture.store.Delete(fixture.ctx, selected.ID)
 
 	testlogs.Must(t, err)
-	fixture.wantRows(t, other)
+	testrows.WantOutboxRows(t, fixture.pool, other)
 }
 
 func TestShouldMoveOnlyTheFailedAttempt(t *testing.T) {
@@ -153,7 +154,7 @@ func TestShouldCapRetryAtExpiry(t *testing.T) {
 
 	testlogs.Must(t, err)
 	selected.NextAttemptAt = selected.ExpiresAt
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }
 
 func TestShouldKeepTheNewLease(t *testing.T) {
@@ -166,7 +167,7 @@ func TestShouldKeepTheNewLease(t *testing.T) {
 	err := fixture.store.Reschedule(fixture.ctx, selected.ID, 1, retryDelay)
 
 	testlogs.Must(t, err)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }
 
 func TestShouldReturnWriteErrors(t *testing.T) {
@@ -174,7 +175,7 @@ func TestShouldReturnWriteErrors(t *testing.T) {
 		t.Run("should cancel "+operation, func(t *testing.T) {
 			fixture := newMailbox(t)
 			selected := fixture.leased(t)
-			ctx := canceled(fixture.ctx)
+			ctx := postgresstoretest.Canceled(fixture.ctx)
 			var err error
 
 			if operation == "delete" {
@@ -186,15 +187,15 @@ func TestShouldReturnWriteErrors(t *testing.T) {
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("%s returned %v, want cancellation", operation, err)
 			}
-			fixture.wantRows(t, selected)
+			testrows.WantOutboxRows(t, fixture.pool, selected)
 		})
 	}
 }
 
 func TestShouldRejectUninitializedStore(t *testing.T) {
-	ctx := canceled(t.Context())
-	for _, store := range []*postgresstore.OutboxStore{nil, postgresstore.NewOutboxStore(nil)} {
-		t.Run("should reject claim", func(t *testing.T) {
+	ctx := postgresstoretest.Canceled(t.Context())
+	for name, store := range map[string]*postgresstore.OutboxStore{"nil store": nil, "missing pool": postgresstore.NewOutboxStore(nil)} {
+		t.Run("should reject claim on "+name, func(t *testing.T) {
 			lease := hold()
 
 			claim, found, err := store.ClaimDue(ctx, lease)
@@ -202,21 +203,31 @@ func TestShouldRejectUninitializedStore(t *testing.T) {
 			if found || !zeroClaim(claim) {
 				t.Fatal("unexpected claim")
 			}
-			wantUninitialized(t, err)
+			postgresstoretest.WantUninitialized(t, err)
 		})
-		t.Run("should reject delete", func(t *testing.T) {
+		t.Run("should reject claim check on "+name, func(t *testing.T) {
+			messageID := int64(1)
+
+			current, err := store.ConfirmClaim(ctx, messageID, 1)
+
+			if current {
+				t.Fatal("unexpected current claim")
+			}
+			postgresstoretest.WantUninitialized(t, err)
+		})
+		t.Run("should reject delete on "+name, func(t *testing.T) {
 			messageID := int64(1)
 
 			err := store.Delete(ctx, messageID)
 
-			wantUninitialized(t, err)
+			postgresstoretest.WantUninitialized(t, err)
 		})
-		t.Run("should reject retry", func(t *testing.T) {
+		t.Run("should reject retry on "+name, func(t *testing.T) {
 			messageID := int64(1)
 
 			err := store.Reschedule(ctx, messageID, 1, retryDelay)
 
-			wantUninitialized(t, err)
+			postgresstoretest.WantUninitialized(t, err)
 		})
 	}
 }

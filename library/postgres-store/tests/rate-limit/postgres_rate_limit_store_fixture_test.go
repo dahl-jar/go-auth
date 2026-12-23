@@ -1,4 +1,4 @@
-package postgresstoretests
+package ratelimitstoretests
 
 import (
 	"context"
@@ -39,8 +39,8 @@ func anotherPool(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 func upgradedBucketPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := postgresstoretest.NewEmptyPool(t)
-	for _, name := range upgrades(t) {
-		_, err := pool.Exec(t.Context(), scriptText(t, name))
+	for _, name := range postgresstoretest.Upgrades(t) {
+		_, err := pool.Exec(t.Context(), postgresstoretest.ScriptText(t, name))
 		testlogs.Must(t, err)
 	}
 	return pool
@@ -50,7 +50,7 @@ func holdBucketWrites(t *testing.T, ctx context.Context, pool *pgxpool.Pool, que
 	t.Helper()
 	transaction, err := pool.Begin(ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, ctx, transaction) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, ctx, transaction) })
 	_, err = transaction.Exec(ctx, query, arguments...)
 	testlogs.Must(t, err)
 	return transaction

@@ -24,6 +24,7 @@ const (
 	LinkLifetime              = 24 * time.Hour
 	LinkInterval              = time.Minute
 	LockDeadline              = 5 * time.Second
+	AttemptLimit              = 3
 	MissingID           int64 = -1
 	CheckViolation            = "23514"
 	SealedCheck               = "chk_outbox_sealed_token"

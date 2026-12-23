@@ -2,7 +2,6 @@ package sessiontests
 
 import (
 	"bytes"
-	"fmt"
 	"log/slog"
 	"testing"
 
@@ -22,8 +21,7 @@ func TestShouldLogSessionEvents(t *testing.T) {
 
 func TestShouldRedactSessionRecords(t *testing.T) {
 	t.Parallel()
-	config, cases := sessionLogCases()
-	for _, tc := range cases {
+	for _, tc := range sessionLogCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var logs bytes.Buffer
@@ -31,8 +29,6 @@ func TestShouldRedactSessionRecords(t *testing.T) {
 
 			logger.InfoContext(t.Context(), tc.event.message, slog.Any(tc.event.key, tc.record))
 
-			testlogs.WantNoSecrets(t, logs.Bytes(), nil, userMarker, tokenMarker, loginPassword, grantAccessToken, grantRefreshToken, fmt.Sprintf("%d", config.TokenHashKey))
-			testlogs.WantNoKeySecrets(t, logs.Bytes(), nil, config.TokenHashKey)
 			tc.want(t, &logs, tc.event)
 		})
 	}

@@ -16,6 +16,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/peterldowns/pgtestdb"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 )
 
@@ -131,4 +132,10 @@ func InsertUser(tb testing.TB, pool *pgxpool.Pool, user User) int64 {
 		tb.Fatal(err)
 	}
 	return userID
+}
+
+func Execute(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query string, arguments ...any) {
+	t.Helper()
+	_, err := pool.Exec(ctx, query, arguments...)
+	testlogs.Must(t, err)
 }

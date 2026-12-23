@@ -1,9 +1,12 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dahl-jar/go-auth/library/credentials"
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
@@ -24,32 +27,36 @@ const (
 )
 
 type credentialFixture struct {
-	accounts        registrationFixture
+	ctx             context.Context
+	pool            *pgxpool.Pool
+	now             time.Time
 	store           *postgresstore.CredentialStore
-	user, otherUser account
+	user, otherUser postgresstoretest.Account
 	userID, otherID int64
 }
 
 func newCredentialFixture(t *testing.T) credentialFixture {
 	t.Helper()
-	accounts := newRegistrationFixture(t)
-	user := verifiedAccount()
-	user.verified = nil
-	user.version = mocks.Version
+	pool := postgresstoretest.NewPool(t)
+	ctx, cancel := context.WithTimeout(t.Context(), mocks.LockDeadline)
+	t.Cleanup(cancel)
+	user := postgresstoretest.VerifiedAccount()
+	user.Verified = nil
+	user.Version = mocks.Version
 	otherUser := user
-	otherUser.name = mocks.OtherUser
-	otherUser.email = mocks.OtherEmail
-	return credentialFixture{accounts, postgresstore.NewCredentialStore(accounts.pool), user, otherUser, accounts.seed(t, accounts.pool, user), accounts.seed(t, accounts.pool, otherUser)}
+	otherUser.Name = mocks.OtherUser
+	otherUser.Email = mocks.OtherEmail
+	return credentialFixture{ctx, pool, mocks.RegistrationTime(), postgresstore.NewCredentialStore(pool), user, otherUser, postgresstoretest.SeedAccount(t, ctx, pool, user), postgresstoretest.SeedAccount(t, ctx, pool, otherUser)}
 }
 
 func (fixture credentialFixture) wantAccounts(t *testing.T) {
 	t.Helper()
-	fixture.accounts.wantUser(t, fixture.userID, fixture.user)
-	fixture.accounts.wantUser(t, fixture.otherID, fixture.otherUser)
+	postgresstoretest.WantAccount(t, fixture.ctx, fixture.pool, fixture.userID, fixture.user)
+	postgresstoretest.WantAccount(t, fixture.ctx, fixture.pool, fixture.otherID, fixture.otherUser)
 }
 
 func (fixture credentialFixture) withOwner(work func(credentials.Tx) error) error {
-	ctx := fixture.accounts.ctx
+	ctx := fixture.ctx
 	return fixture.store.InTransaction(ctx, func(transaction credentials.Tx) error {
 		owner, err := transaction.LockUserByID(ctx, fixture.userID)
 		if err != nil {
@@ -62,11 +69,11 @@ func (fixture credentialFixture) withOwner(work func(credentials.Tx) error) erro
 	})
 }
 
-func (fixture credentialFixture) sessions(t *testing.T) []tokenRecord {
+func (fixture credentialFixture) sessions(t *testing.T) []testrows.RefreshTokenRow {
 	t.Helper()
-	now := fixture.accounts.now
+	now := fixture.now
 	prior := now.Add(-time.Minute)
-	var records []tokenRecord
+	var records []testrows.RefreshTokenRow
 	for _, hash := range []string{activeSession, "second", expiredSession, boundarySession, revokedSession, "", foreignSession} {
 		token := session.NewRefreshToken{UserID: fixture.userID, TokenHash: hash, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}
 		switch hash {
@@ -77,30 +84,30 @@ func (fixture credentialFixture) sessions(t *testing.T) []tokenRecord {
 		case foreignSession:
 			token.UserID = fixture.otherID
 		}
-		record := tokenRecord{NewRefreshToken: token, tokenID: addToken(t, fixture.accounts.pool, token)}
+		record := testrows.RefreshTokenRow{ID: postgresstoretest.SeedToken(t, fixture.pool, token), UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
 		if hash == revokedSession {
-			fixture.accounts.execute(t, mocks.RevokeRefreshToken, hash, prior)
-			record.revoked = &prior
+			postgresstoretest.Execute(t, fixture.ctx, fixture.pool, mocks.RevokeRefreshToken, hash, prior)
+			record.RevokedAt = &prior
 		}
 		records = append(records, record)
 	}
 	return records
 }
 
-func (fixture credentialFixture) expectRevocations(records []tokenRecord, hash string) {
+func (fixture credentialFixture) expectRevocations(records []testrows.RefreshTokenRow, hash string) {
 	for index, record := range records {
 		keep := record.TokenHash == hash && hash == activeSession
-		if record.UserID == fixture.userID && record.revoked == nil && !keep {
-			records[index].revoked = &fixture.accounts.now
+		if record.UserID == fixture.userID && record.RevokedAt == nil && !keep {
+			records[index].RevokedAt = &fixture.now
 		}
 	}
 }
 
-func (fixture credentialFixture) wantSessions(t *testing.T, expected []tokenRecord, version int) {
+func (fixture credentialFixture) wantSessions(t *testing.T, expected []testrows.RefreshTokenRow, version int) {
 	t.Helper()
-	sessionFixture{pool: fixture.accounts.pool}.wantRows(t, expected...)
+	testrows.WantRefreshTokens(t, testrows.ReadRefreshTokens(t, fixture.ctx, fixture.pool), expected...)
 	for userID, want := range map[int64]int{fixture.userID: version, fixture.otherID: mocks.Version} {
-		hash, actual := testrows.ReadUserPassword(t, fixture.accounts.ctx, fixture.accounts.pool, userID)
+		hash, actual := testrows.ReadUserPassword(t, fixture.ctx, fixture.pool, userID)
 		if actual != want || hash != mocks.FirstHash {
 			t.Fatalf("unexpected credentials for %d: version %d", userID, actual)
 		}
@@ -108,7 +115,7 @@ func (fixture credentialFixture) wantSessions(t *testing.T, expected []tokenReco
 }
 
 func (fixture credentialFixture) mail(kind string) postgresstoretest.OutboxRow {
-	row := fixture.accounts.mail(kind, fixture.user.email)
+	row := postgresstoretest.OutboxRow{Kind: kind, Recipient: fixture.user.Email, CreatedAt: fixture.now, NextAttemptAt: fixture.now, ExpiresAt: fixture.now.Add(mocks.LinkLifetime)}
 	if kind == outbox.KindPasswordReset {
 		row.SealedToken = []byte("sealed-reset")
 		row.ExpiresAt = row.CreatedAt.Add(mocks.ResetLifetime)
@@ -117,7 +124,7 @@ func (fixture credentialFixture) mail(kind string) postgresstoretest.OutboxRow {
 }
 
 func (fixture credentialFixture) replace(transaction credentials.Tx) error {
-	ctx := fixture.accounts.ctx
+	ctx := fixture.ctx
 	if _, err := transaction.LockUserByID(ctx, fixture.userID); err != nil {
 		return err
 	}
@@ -127,10 +134,10 @@ func (fixture credentialFixture) replace(transaction credentials.Tx) error {
 	if err := transaction.ReplacePasswordHash(ctx, fixture.userID, mocks.ReplacementHash); err != nil {
 		return err
 	}
-	if err := transaction.MarkEmailVerified(ctx, fixture.userID, fixture.accounts.now); err != nil {
+	if err := transaction.MarkEmailVerified(ctx, fixture.userID, fixture.now); err != nil {
 		return err
 	}
-	if err := transaction.RevokeSessions(ctx, fixture.userID, "", fixture.accounts.now); err != nil {
+	if err := transaction.RevokeSessions(ctx, fixture.userID, "", fixture.now); err != nil {
 		return err
 	}
 	if err := transaction.DeleteResetMail(ctx, fixture.userID); err != nil {
@@ -154,7 +161,7 @@ func (credentialFixture) wantMissingRow(t *testing.T, err error) {
 }
 
 func (fixture credentialFixture) withMissingOwner(work func(credentials.Tx) error) error {
-	ctx := fixture.accounts.ctx
+	ctx := fixture.ctx
 	return fixture.store.InTransaction(ctx, func(transaction credentials.Tx) error {
 		if _, err := transaction.LockUserByID(ctx, mocks.MissingID); err != nil {
 			return err

@@ -54,21 +54,19 @@ func TestShouldReturnStoreErrors(t *testing.T) {
 
 		wantClosedPool(t, fixture, err, closedErr)
 	})
-	for field, query := range map[string]string{"username": registrationtest.RenameUsername} {
-		t.Run("should return missing "+field+" column", func(t *testing.T) {
-			fixture := registrationtest.NewFixture(t)
-			token := fixture.Seed(t, fixture.Input, link)
-			input := registrationtest.CredentialsInput(token, fixture.Input)
-			service := fixture.NewVerification(t, nil)
-			fixture.Exec(t, query)
+	t.Run("should return missing username column", func(t *testing.T) {
+		fixture := registrationtest.NewFixture(t)
+		token := fixture.Seed(t, fixture.Input, link)
+		input := registrationtest.CredentialsInput(token, fixture.Input)
+		service := fixture.NewVerification(t, nil)
+		fixture.Exec(t, registrationtest.RenameUsername)
 
-			err := service.Verify(t.Context(), input)
+		err := service.Verify(t.Context(), input)
 
-			registrationtest.DatabaseError(t, err, registrationtest.ColumnCode)
-			fixture.Starts(t, 0)
-			fixture.Expect(t)
-		})
-	}
+		registrationtest.DatabaseError(t, err, registrationtest.ColumnCode)
+		fixture.Starts(t, 0)
+		fixture.Expect(t)
+	})
 	t.Run("should return cancellation without deleting links", func(t *testing.T) {
 		fixture := registrationtest.NewFixture(t)
 		fixture.Seed(t, fixture.Input, link)

@@ -72,15 +72,13 @@ func TestShouldVerifyOnce(t *testing.T) {
 			})
 		})
 	}
-	for _, title := range []string{"should reject second caller on same link"} {
-		t.Run(title, func(t *testing.T) {
-			fixture := registrationtest.NewFixture(t)
-			winner, left, right := competingLinks(t, fixture)
-			before := fixture.Read(t)
+	t.Run("should reject second caller on same link", func(t *testing.T) {
+		fixture := registrationtest.NewFixture(t)
+		winner, left, right := competingLinks(t, fixture)
+		before := fixture.Read(t)
 
-			results := fixture.Pair(t, registrationtest.Verify(left), registrationtest.Verify(right), registrationtest.Blocked)
+		results := fixture.Pair(t, registrationtest.Verify(left), registrationtest.Verify(right), registrationtest.Blocked)
 
-			wantSingleWinner(t, fixture, before, winner, results)
-		})
-	}
+		wantSingleWinner(t, fixture, before, winner, results)
+	})
 }

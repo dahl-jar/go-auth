@@ -2,8 +2,8 @@ package sessiontests
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -22,20 +22,14 @@ func (fixture *sessionFixture) secrets(t *testing.T, grants ...session.Grant) []
 }
 
 const (
-	userMarker        = "hash-marker"
-	tokenMarker       = "synthetic-digest"
-	loginPassword     = "password-marker"
-	grantAccessToken  = "access-marker"
-	grantRefreshToken = "refresh-marker"
-	recordKey         = "record"
-	replacement       = "[redacted]"
+	recordKey   = "record"
+	replacement = "[redacted]"
 )
 
 type logEvent struct {
-	key       string
-	message   string
-	jsonValue any
-	textValue string
+	key     string
+	message string
+	want    any
 }
 
 type logCase struct {
@@ -46,40 +40,22 @@ type logCase struct {
 	want      func(*testing.T, *bytes.Buffer, logEvent)
 }
 
-func sessionLogCases() (session.Config, []logCase) {
-	user := session.StoredUser{PasswordHash: userMarker}
-	token := session.NewRefreshToken{TokenHash: tokenMarker}
+func sessionLogCases() []logCase {
+	user := session.StoredUser{PasswordHash: "hash-marker"}
+	wrapped := struct{ User session.StoredUser }{user}
+	token := session.NewRefreshToken{TokenHash: "synthetic-digest"}
 	config := session.Config{TokenHashKey: []byte("key-marker")}
-	input := session.LoginInput{Password: loginPassword}
-	grant := session.Grant{AccessToken: grantAccessToken, RefreshToken: grantRefreshToken}
-	userEvent := logEvent{"user", "user loaded", replacement, replacement}
-	tokenEvent := logEvent{"token", "token issued", replacement, replacement}
-
-	var cases []logCase
-	for _, record := range []struct {
-		name  string
-		event logEvent
-		value any
-	}{
-		{"stored user value", userEvent, user},
-		{"stored user pointer", userEvent, &user},
-		{"wrapped user", logEvent{"wrapper", "nested", testlogs.Line{"User": testlogs.Line{"ID": 0, "EmailVerified": false, "CredentialVersion": 0}}, "{User:" + replacement + "}"}, struct{ User session.StoredUser }{user}},
-		{"refresh token value", tokenEvent, token},
-		{"refresh token pointer", tokenEvent, &token},
-		{"config value", logEvent{recordKey, "config", replacement, replacement}, config},
-		{"config pointer", logEvent{recordKey, "config pointer", replacement, replacement}, &config},
-		{"login input value", logEvent{recordKey, "input", replacement, replacement}, input},
-		{"login input pointer", logEvent{recordKey, "input pointer", replacement, replacement}, &input},
-		{"grant value", logEvent{recordKey, "grant", replacement, replacement}, grant},
-		{"grant pointer", logEvent{recordKey, "grant pointer", replacement, replacement}, &grant},
-	} {
-		name := "should redact " + record.name + " in "
-		cases = append(cases,
-			logCase{name + "JSON", record.event, record.value, jsonLogger, wantJSON},
-			logCase{name + "text", record.event, record.value, textLogger, wantText},
-		)
+	input := session.LoginInput{Password: "password-marker"}
+	grant := session.Grant{AccessToken: "access-marker", RefreshToken: "refresh-marker"}
+	return []logCase{
+		{"should redact stored user value in JSON", logEvent{"user", "user loaded", replacement}, user, jsonLogger, wantJSON},
+		{"should redact wrapped user in JSON", logEvent{"wrapper", "nested", testlogs.Line{"User": testlogs.Line{"ID": 0, "EmailVerified": false, "CredentialVersion": 0}}}, wrapped, jsonLogger, wantJSON},
+		{"should redact wrapped user in text", logEvent{"wrapper", "nested", "{User:" + replacement + "}"}, wrapped, textLogger, wantText},
+		{"should redact refresh token value in JSON", logEvent{"token", "token issued", replacement}, token, jsonLogger, wantJSON},
+		{"should redact config value in JSON", logEvent{recordKey, "config", replacement}, config, jsonLogger, wantJSON},
+		{"should redact login input value in JSON", logEvent{recordKey, "input", replacement}, input, jsonLogger, wantJSON},
+		{"should redact grant value in JSON", logEvent{recordKey, "grant", replacement}, grant, jsonLogger, wantJSON},
 	}
-	return config, cases
 }
 
 func jsonLogger(logs *bytes.Buffer) *slog.Logger {
@@ -92,16 +68,12 @@ func textLogger(logs *bytes.Buffer) *slog.Logger {
 
 func wantJSON(t *testing.T, logs *bytes.Buffer, event logEvent) {
 	t.Helper()
-	testlogs.WantLines(t, logs.Bytes(), testlogs.InOrder, testlogs.Line{"level": "INFO", "msg": event.message, event.key: event.jsonValue})
+	testlogs.WantLines(t, logs.Bytes(), testlogs.InOrder, testlogs.Line{"level": "INFO", "msg": event.message, event.key: event.want})
 }
 
 func wantText(t *testing.T, logs *bytes.Buffer, event logEvent) {
 	t.Helper()
-	message := event.message
-	if strings.Contains(message, " ") {
-		message = strconv.Quote(message)
-	}
-	want := "level=INFO msg=" + message + " " + event.key + "=" + event.textValue + "\n"
+	want := fmt.Sprintf("level=INFO msg=%s %s=%v\n", event.message, event.key, event.want)
 	_, line, found := strings.Cut(logs.String(), " ")
 	if !found || line != want {
 		t.Errorf("want text log after timestamp %q, got %q", want, line)

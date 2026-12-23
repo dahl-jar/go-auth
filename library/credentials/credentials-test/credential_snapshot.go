@@ -53,9 +53,7 @@ func (snapshot Snapshot) check(t *testing.T, want Snapshot) {
 	if !slices.EqualFunc(snapshot.links, want.links, testrows.EqualResetTokenRow) {
 		t.Fatal("unexpected reset token state")
 	}
-	if !slices.EqualFunc(snapshot.sessions, want.sessions, testrows.EqualRefreshTokenRow) {
-		t.Fatal("unexpected refresh token state")
-	}
+	testrows.WantRefreshTokens(t, snapshot.sessions, want.sessions...)
 	if !slices.EqualFunc(snapshot.mail, want.mail, testrows.EqualOutboxRow) {
 		t.Fatal("unexpected outbox state")
 	}
@@ -78,17 +76,11 @@ func (fixture *Fixture) WantUnchanged(t *testing.T, before Snapshot, attempts in
 func (fixture *Fixture) wantUnchangedAccess(t *testing.T, users []testrows.UserRow) {
 	t.Helper()
 	for _, user := range users {
-		if user.Verified == nil || user.Deleted != nil {
+		if user.Deleted != nil {
 			continue
 		}
-		grants := fixture.grantsFor(user.ID)
-		if grants == nil {
-			continue
-		}
-		for _, grant := range grants {
-			if grant.RefreshToken != "" {
-				fixture.WantGrant(t, grant, user.ID)
-			}
+		for _, grant := range fixture.grantsFor(user.ID) {
+			fixture.WantGrant(t, grant, user.ID)
 		}
 		if user.Hash == malformedHash {
 			grant, err := fixture.Sessions.Login(t.Context(), session.LoginInput{Identifier: user.Email, Password: fixture.Old})
@@ -207,9 +199,7 @@ func (fixture *Fixture) checkSessions(t *testing.T, kept string) {
 		fixture.wantInvalidAccess(t, grant)
 		fixture.wantRefresh(t, grant, fixture.UserID)
 	}
-	if fixture.Other.RefreshToken != "" {
-		fixture.WantGrant(t, fixture.Other, fixture.OtherID)
-	}
+	fixture.WantGrant(t, fixture.Other, fixture.OtherID)
 }
 
 func (fixture *Fixture) wantAccess(t *testing.T, grant session.Grant, userID int64) {

@@ -20,17 +20,15 @@ func TestShouldLogoutOneSession(t *testing.T) {
 		fixture.wantEvent(t, "INFO", "logged out", "", 0, original.RefreshToken, testrows.TokenDigest(t, fixture.config.TokenHashKey, original.RefreshToken))
 		fixture.wantSelectedLogout(t, fixture.clock.Now())
 	})
-	for _, name := range []string{"repeated"} {
-		t.Run("should ignore "+name+" logout", func(t *testing.T) {
-			fixture, token, loggedOutAt := afterLogout(t)
+	t.Run("should ignore repeated logout", func(t *testing.T) {
+		fixture, token, loggedOutAt := afterLogout(t)
 
-			err := fixture.service.Logout(t.Context(), token)
+		err := fixture.service.Logout(t.Context(), token)
 
-			testlogs.Must(t, err)
-			fixture.wantSilent(t)
-			fixture.wantSelectedLogout(t, loggedOutAt)
-		})
-	}
+		testlogs.Must(t, err)
+		fixture.wantSilent(t)
+		fixture.wantSelectedLogout(t, loggedOutAt)
+	})
 }
 
 func TestShouldRevokeOwnerSessions(t *testing.T) {

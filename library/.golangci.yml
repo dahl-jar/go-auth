@@ -78,7 +78,7 @@ linters:
         linters:
           - forbidigo
         text: testsetup\.NewPassword(Hasher|Policy)
-      - path: ^postgres-store/tests/postgres_registration_store_verification_fixture_test\.go$
+      - path: ^postgres-store/tests/registration/postgres_registration_store_verification_fixture_test\.go$
         linters:
           - forbidigo
         text: testlocks\.HasCode

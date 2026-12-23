@@ -1,4 +1,4 @@
-package postgresstoretests
+package ratelimitstoretests
 
 import (
 	"context"
@@ -17,7 +17,7 @@ func TestShouldShareLoginAttemptsAcrossServers(t *testing.T) {
 	control := postgresstoretest.NewPool(t)
 	first, second := anotherPool(t, control), anotherPool(t, control)
 	servers := []ratelimit.Store{postgresstore.NewRateLimitStore(first), postgresstore.NewRateLimitStore(second)}
-	ctx := sessionFixture{pool: control}.bounded(t)
+	ctx := postgresstoretest.BoundedContext(t, control)
 	holder := holdBucketWrites(t, ctx, control, mocks.LockBucketTable)
 	now := time.Unix(0, 0).UTC()
 	limit := ratelimit.Limit{Capacity: attemptsPerServer, RefillTokens: singleToken, RefillPeriod: loginPeriod}
@@ -121,8 +121,8 @@ func TestShouldKeepWaitingBucket(t *testing.T) {
 	early, earlyErr := store.DeleteFull(t.Context(), limits, now.Add(loginPeriod), purgeBatch)
 	full, fullErr := store.DeleteFull(t.Context(), limits, now.Add(slowerPeriod), purgeBatch)
 
-	wantPurge(t, early, earlyErr, noDeletions)
-	wantPurge(t, full, fullErr, purgeBatch)
+	postgresstoretest.WantPurge(t, early, earlyErr, noDeletions)
+	postgresstoretest.WantPurge(t, full, fullErr, purgeBatch)
 }
 
 func TestShouldCountOnlyFullBuckets(t *testing.T) {
@@ -138,12 +138,12 @@ func TestShouldCountOnlyFullBuckets(t *testing.T) {
 
 	count, err := store.DeleteFull(t.Context(), limits, now.Add(loginPeriod+partialWait), purgeBatch)
 
-	wantPurge(t, count, err, purgeBatch)
+	postgresstoretest.WantPurge(t, count, err, purgeBatch)
 }
 
 func TestShouldPurgeFullBucketsInBatches(t *testing.T) {
 	pool := upgradedBucketPool(t)
-	ctx := sessionFixture{pool: pool}.bounded(t)
+	ctx := postgresstoretest.BoundedContext(t, pool)
 	store := postgresstore.NewRateLimitStore(pool)
 	now := time.Unix(0, 0).UTC()
 	limit := ratelimit.Limit{Capacity: singleToken, RefillTokens: singleToken, RefillPeriod: loginPeriod}
@@ -155,15 +155,15 @@ func TestShouldPurgeFullBucketsInBatches(t *testing.T) {
 	first, firstErr := store.DeleteFull(ctx, map[ratelimit.Action]ratelimit.Limit{ratelimit.ActionSignup: limit}, boundary, purgeBatch)
 	holder := holdBucketWrites(t, ctx, pool, mocks.LockFullBucket, signupKey)
 	locked, lockedErr := store.DeleteFull(ctx, nil, boundary, purgeBatch)
-	rollback(t, ctx, holder)
+	postgresstoretest.Rollback(t, ctx, holder)
 	second, secondErr := store.DeleteFull(ctx, nil, boundary, purgeBatch)
 	last, lastErr := store.DeleteFull(ctx, nil, boundary, purgeBatch)
 	decision, err := store.Take(ctx, signupKey, limit, boundary)
 
-	wantPurge(t, first, firstErr, purgeBatch)
-	wantPurge(t, locked, lockedErr, noDeletions)
-	wantPurge(t, second, secondErr, purgeBatch)
-	wantPurge(t, last, lastErr, noDeletions)
+	postgresstoretest.WantPurge(t, first, firstErr, purgeBatch)
+	postgresstoretest.WantPurge(t, locked, lockedErr, noDeletions)
+	postgresstoretest.WantPurge(t, second, secondErr, purgeBatch)
+	postgresstoretest.WantPurge(t, last, lastErr, noDeletions)
 	wantBucketDecision(t, decision, ratelimit.Decision{RetryAfter: partialWait}, err)
 }
 
@@ -184,8 +184,8 @@ func TestShouldRejectUnavailableRateLimitStore(t *testing.T) {
 			if decision != (ratelimit.Decision{}) || count != 0 {
 				t.Fatalf("unexpected results %+v, %d", decision, count)
 			}
-			wantUninitialized(t, takeErr)
-			wantUninitialized(t, purgeErr)
+			postgresstoretest.WantUninitialized(t, takeErr)
+			postgresstoretest.WantUninitialized(t, purgeErr)
 		})
 	}
 }
