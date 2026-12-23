@@ -1,4 +1,4 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
 	"cmp"
@@ -14,6 +14,7 @@ import (
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
@@ -25,7 +26,7 @@ type resetRow struct {
 }
 
 func (fixture credentialFixture) firstLink() resetRow {
-	now := fixture.accounts.now
+	now := fixture.now
 	return resetRow{digest: mocks.FirstDigest, userID: fixture.userID, issued: now, expires: now.Add(mocks.ResetLifetime)}
 }
 
@@ -47,14 +48,14 @@ func (fixture credentialFixture) links() (resetRow, resetRow, resetRow) {
 func (fixture credentialFixture) seedLinks(t *testing.T, links ...resetRow) {
 	t.Helper()
 	for _, link := range links {
-		fixture.accounts.execute(t, mocks.SeedResetToken, link.digest, link.userID, link.issued, link.expires, link.attempts, link.mailID)
+		postgresstoretest.Execute(t, fixture.ctx, fixture.pool, mocks.SeedResetToken, link.digest, link.userID, link.issued, link.expires, link.attempts, link.mailID)
 	}
 }
 
 func (fixture credentialFixture) wantLinks(t *testing.T, expected ...resetRow) {
 	t.Helper()
 	slices.SortFunc(expected, func(left, right resetRow) int { return cmp.Compare(left.digest, right.digest) })
-	rows := testrows.ReadResetTokens(t, t.Context(), fixture.accounts.pool)
+	rows := testrows.ReadResetTokens(t, t.Context(), fixture.pool)
 	for position, actual := range rows {
 		if position >= len(expected) {
 			t.Fatalf("unexpected link %s", actual.Digest)
@@ -79,7 +80,7 @@ func (fixture credentialFixture) wantLinks(t *testing.T, expected ...resetRow) {
 
 func wantReset(t *testing.T, token *credentials.StoredResetToken, expected resetRow) {
 	t.Helper()
-	if token == nil || token.UserID != expected.userID || !utc(token.ExpiresAt, expected.expires) || token.Attempts != expected.attempts {
+	if token == nil || token.UserID != expected.userID || !postgresstoretest.UTC(token.ExpiresAt, expected.expires) || token.Attempts != expected.attempts {
 		t.Fatalf("got reset %+v, want %+v", token, expected)
 	}
 }
@@ -88,7 +89,7 @@ func (fixture credentialFixture) purgeLinks(t *testing.T, ctx context.Context, l
 	t.Helper()
 	const lockedAge = 3 * time.Minute
 	const oldestUnlockedAge = 2 * time.Minute
-	now := fixture.accounts.now
+	now := fixture.now
 	link := func(digest string, offset time.Duration) resetRow {
 		return resetRow{digest: digest, userID: fixture.userID, issued: now.Add(-time.Hour), expires: now.Add(offset)}
 	}
@@ -97,9 +98,9 @@ func (fixture credentialFixture) purgeLinks(t *testing.T, ctx context.Context, l
 	first, second, third := link("a", 0), link("b", 0), link("c", 0)
 	future := link("d", time.Microsecond)
 	fixture.seedLinks(t, locked, oldest, second, first, third, future)
-	holder, err := fixture.accounts.pool.Begin(ctx)
+	holder, err := fixture.pool.Begin(ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, ctx, holder) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, ctx, holder) })
 	testlogs.Must(t, testlocks.Probe(ctx, holder, mocks.ProbeResetToken, locked.digest))
 	if limited {
 		return []resetRow{second, third, future, locked}
@@ -109,19 +110,19 @@ func (fixture credentialFixture) purgeLinks(t *testing.T, ctx context.Context, l
 
 func (fixture credentialFixture) holdReset(t *testing.T, ctx context.Context) pgx.Tx {
 	t.Helper()
-	connection, err := pgx.ConnectConfig(ctx, fixture.accounts.pool.Config().ConnConfig)
+	connection, err := pgx.ConnectConfig(ctx, fixture.pool.Config().ConnConfig)
 	testlogs.Must(t, err)
 	t.Cleanup(func() { testlogs.Must(t, connection.Close(ctx)) })
 	holder, err := connection.Begin(ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, ctx, holder) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, ctx, holder) })
 	testlogs.Must(t, testlocks.Probe(ctx, holder, mocks.ProbeResetToken, mocks.FirstDigest))
 	return holder
 }
 
 func (fixture credentialFixture) holdCredentialOwner(t *testing.T, ctx context.Context) pgx.Tx {
 	t.Helper()
-	holder, userID := sessionFixture{pool: fixture.accounts.pool, userID: fixture.userID}.holdOwner(t, ctx)
+	holder, userID := postgresstoretest.HoldUser(t, ctx, fixture.pool, fixture.userID)
 	if userID != fixture.userID {
 		t.Fatalf("locked wrong user: %d", userID)
 	}
@@ -130,7 +131,7 @@ func (fixture credentialFixture) holdCredentialOwner(t *testing.T, ctx context.C
 
 func (fixture credentialFixture) wantOwner(t *testing.T, owner *credentials.StoredUser) {
 	t.Helper()
-	expected := credentials.StoredUser{ID: fixture.userID, Email: fixture.user.email, PasswordHash: fixture.user.hash, Deleted: fixture.user.deleted != nil}
+	expected := credentials.StoredUser{ID: fixture.userID, Email: fixture.user.Email, PasswordHash: fixture.user.Hash, Deleted: fixture.user.Deleted != nil}
 	if owner == nil || *owner != expected {
 		t.Fatalf("wrong credential owner for %d", fixture.userID)
 	}

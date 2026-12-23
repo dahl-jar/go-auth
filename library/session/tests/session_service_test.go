@@ -17,14 +17,22 @@ import (
 
 func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 	fixture := newFixture(t)
-	t.Run("should accept a one second remembered lifetime", func(t *testing.T) {
-		config := fixture.config
-		config.RememberedLifetime = time.Second
+	for _, tc := range []struct {
+		name   string
+		change func(*session.Config)
+	}{
+		{"should accept a one second remembered lifetime", func(config *session.Config) { config.RememberedLifetime = time.Second }},
+		{"should accept a one second session lifetime", func(config *session.Config) { config.SessionLifetime = time.Second }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := fixture.config
+			tc.change(&config)
 
-		_, err := session.NewService(config)
+			_, err := session.NewService(config)
 
-		testlogs.Must(t, err)
-	})
+			testlogs.Must(t, err)
+		})
+	}
 	const tooBrief = time.Second - time.Nanosecond
 	for _, tc := range []struct {
 		name   string
@@ -117,24 +125,19 @@ func TestShouldHideUnknownUsers(t *testing.T) {
 
 func TestShouldCompareAbsentPasswords(t *testing.T) {
 	fixture := newFixture(t)
-	fixture.seed(t, mocks.Deleted, fixture.config.Passwords, rand.Text())
 	var calls int64
 	config := testsetup.FastPasswordConfig()
 	config.OnHashStart = func() { calls++ }
 	fixture.config.Passwords = testsetup.NewPasswordHasher(t, config)
 	fixture.build(t)
-	for name, identifier := range map[string]string{"unknown": rand.Text()} {
-		t.Run("should compare "+name+" password", func(t *testing.T) {
-			calls = 0
-			input := session.LoginInput{Identifier: identifier, Password: fixture.input.Password}
+	calls = 0
+	input := session.LoginInput{Identifier: rand.Text(), Password: rand.Text()}
 
-			grant, err := fixture.service.Login(t.Context(), input)
+	grant, err := fixture.service.Login(t.Context(), input)
 
-			fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
-			testlogs.WantHashStarts(t, calls, 1)
-			fixture.wantEvent(t, "WARN", loginWarning, "user not found", 0, identifier, fixture.input.Password, fixture.user.PasswordHash)
-		})
-	}
+	fixture.wantDeniedLogin(t, grant, err, session.ErrInvalidCredentials)
+	testlogs.WantHashStarts(t, calls, 1)
+	fixture.wantEvent(t, "WARN", loginWarning, "user not found", 0, input.Identifier, input.Password)
 }
 
 func TestShouldReportCorruptHashes(t *testing.T) {

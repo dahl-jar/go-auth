@@ -66,16 +66,13 @@ func TestShouldUseDefaults(t *testing.T) {
 	wantDefaultIssuance(t, fixture, err, start, sample())
 }
 
-func TestShouldQueueVerification(t *testing.T) {
-	for title, email := range map[string]string{"should queue a tagged address": signupInputs(t).TaggedEmail} {
-		t.Run(title, func(t *testing.T) {
-			fixture, store, service := verificationSignup(t, strings.ToLower(email))
+func TestShouldQueueTaggedAddress(t *testing.T) {
+	email := signupInputs(t).TaggedEmail
+	fixture, store, service := verificationSignup(t, strings.ToLower(email))
 
-			err := service.Register(t.Context(), strings.ToUpper(email))
+	err := service.Register(t.Context(), strings.ToUpper(email))
 
-			wantQueuedVerification(t, fixture, store, err)
-		})
-	}
+	wantQueuedVerification(t, fixture, store, err)
 }
 
 func TestShouldLimitSignupNotices(t *testing.T) {
@@ -138,18 +135,14 @@ func TestShouldLimitLinks(t *testing.T) {
 }
 
 func TestShouldBoundRegistrationTime(t *testing.T) {
-	for _, minimum := range []time.Duration{0} {
-		for _, title := range []string{"should delay new links"} {
-			t.Run(title+"/"+minimum.String(), func(t *testing.T) {
-				fixture := newTimedRegistration(t)
-				start := time.Now()
+	t.Run("should delay new links", func(t *testing.T) {
+		fixture := newTimedRegistration(t)
+		start := time.Now()
 
-				err := fixture.service.Register(t.Context(), fixture.Input.Email)
+		err := fixture.service.Register(t.Context(), fixture.Input.Email)
 
-				fixture.wantResult(t, err, time.Since(start))
-			})
-		}
-	}
+		fixture.wantResult(t, err, time.Since(start))
+	})
 	t.Run("should stop waiting on cancellation", func(t *testing.T) {
 		fixture := registrationtest.NewFixture(t)
 		fixture.Signup.MinDuration = registrationtest.RaceTimeout
@@ -180,33 +173,26 @@ func TestShouldBoundRegistrationTime(t *testing.T) {
 		}
 		wantInvalidEmail(t, fixture, err)
 	})
-	for _, testCase := range []struct {
-		name string
-		want time.Duration
-	}{
-		{"should wait only the remaining time", customWait},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			fixture, service, fault := failingSignup(t)
+	t.Run("should wait only the remaining time", func(t *testing.T) {
+		fixture, service, fault := failingSignup(t)
 
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
 
-				err := service.Register(t.Context(), fixture.Input.Email)
+			err := service.Register(t.Context(), fixture.Input.Email)
 
-				elapsed := time.Since(start)
-				testlogs.WantError(t, err, fault)
-				if elapsed != testCase.want {
-					t.Fatalf("registration took %s, want %s", elapsed, testCase.want)
-				}
-			})
-
-			fixture.Starts(t, 0)
-			fixture.Expect(t)
-			saved := fixture.Read(t)
-			saved.Matches(t, registrationtest.Snapshot{})
+			elapsed := time.Since(start)
+			testlogs.WantError(t, err, fault)
+			if elapsed != customWait {
+				t.Fatalf("registration took %s, want %s", elapsed, customWait)
+			}
 		})
-	}
+
+		fixture.Starts(t, 0)
+		fixture.Expect(t)
+		saved := fixture.Read(t)
+		saved.Matches(t, registrationtest.Snapshot{})
+	})
 }
 
 func TestShouldApplyCustomDurations(t *testing.T) {

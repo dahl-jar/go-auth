@@ -1,4 +1,4 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
 	"context"
@@ -11,29 +11,28 @@ import (
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
 func TestShouldReadCredentialsWithoutWaiting(t *testing.T) {
-	t.Run("should read committed credentials for live", func(t *testing.T) {
-		fixture := newCredentialFixture(t)
-		ctx := sessionFixture{pool: fixture.accounts.pool}.bounded(t)
-		holder := fixture.holdCredentialOwner(t, ctx)
-		_, err := holder.Exec(ctx, testrows.UpdateUserPasswordHashQuery, fixture.userID, mocks.ReplacementHash)
-		testlogs.Must(t, err)
+	fixture := newCredentialFixture(t)
+	ctx := postgresstoretest.BoundedContext(t, fixture.pool)
+	holder := fixture.holdCredentialOwner(t, ctx)
+	_, err := holder.Exec(ctx, testrows.UpdateUserPasswordHashQuery, fixture.userID, mocks.ReplacementHash)
+	testlogs.Must(t, err)
 
-		owner, err := fixture.store.UserByID(ctx, fixture.userID)
+	owner, err := fixture.store.UserByID(ctx, fixture.userID)
 
-		testlogs.Must(t, err)
-		fixture.wantOwner(t, owner)
-	})
+	testlogs.Must(t, err)
+	fixture.wantOwner(t, owner)
 }
 
 func TestShouldLockOwnerBeforeResetLink(t *testing.T) {
 	fixture := newCredentialFixture(t)
-	ctx := sessionFixture{pool: fixture.accounts.pool}.bounded(t)
+	ctx := postgresstoretest.BoundedContext(t, fixture.pool)
 	link := fixture.firstLink()
-	link.attempts = attemptLimit - 1
+	link.attempts = mocks.AttemptLimit - 1
 	fixture.seedLinks(t, link)
 	var owner *credentials.StoredUser
 	var token *credentials.StoredResetToken
@@ -45,19 +44,19 @@ func TestShouldLockOwnerBeforeResetLink(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		ownerProbe = testlocks.Probe(ctx, fixture.accounts.pool, testlocks.ProbeUserLock, fixture.userID)
-		before = testlocks.Probe(ctx, fixture.accounts.pool, mocks.ProbeResetToken, link.digest)
+		ownerProbe = testlocks.Probe(ctx, fixture.pool, testlocks.ProbeUserLock, fixture.userID)
+		before = testlocks.Probe(ctx, fixture.pool, mocks.ProbeResetToken, link.digest)
 		token, err = transaction.LockResetToken(ctx, link.digest)
-		after = testlocks.Probe(ctx, fixture.accounts.pool, mocks.ProbeResetToken, link.digest)
+		after = testlocks.Probe(ctx, fixture.pool, mocks.ProbeResetToken, link.digest)
 		return err
 	})
 
 	testlogs.Must(t, err)
 	fixture.wantOwner(t, owner)
-	wantLocked(t, ownerProbe)
+	postgresstoretest.WantLocked(t, ownerProbe)
 	testlogs.Must(t, before)
 	wantReset(t, token, link)
-	wantLocked(t, after)
+	postgresstoretest.WantLocked(t, after)
 }
 
 func waitForResetWriters(ctx context.Context, holder pgx.Tx, first, second <-chan struct{}) error {
@@ -84,11 +83,11 @@ func TestShouldCapConcurrentResetAttempts(t *testing.T) {
 		name     string
 		attempts int
 	}{
-		{"below limit", attemptLimit - 1}, {"at limit", attemptLimit},
+		{"below limit", mocks.AttemptLimit - 1}, {"at limit", mocks.AttemptLimit},
 	} {
 		t.Run("should cap concurrent attempts for "+testCase.name, func(t *testing.T) {
 			fixture := newCredentialFixture(t)
-			ctx := sessionFixture{pool: fixture.accounts.pool}.bounded(t)
+			ctx := postgresstoretest.BoundedContext(t, fixture.pool)
 			link := fixture.firstLink()
 			link.attempts = testCase.attempts
 			fixture.seedLinks(t, link)
@@ -97,12 +96,12 @@ func TestShouldCapConcurrentResetAttempts(t *testing.T) {
 
 			firstWork := testlocks.Start(t, ctx, func(worker context.Context) error {
 				var err error
-				first, err = fixture.store.MarkResetAttempt(worker, link.digest, attemptLimit)
+				first, err = fixture.store.MarkResetAttempt(worker, link.digest, mocks.AttemptLimit)
 				return err
 			})
 			secondWork := testlocks.Start(t, ctx, func(worker context.Context) error {
 				var err error
-				second, err = fixture.store.MarkResetAttempt(worker, link.digest, attemptLimit)
+				second, err = fixture.store.MarkResetAttempt(worker, link.digest, mocks.AttemptLimit)
 				return err
 			})
 			testlogs.Must(t, waitForResetWriters(ctx, holder, firstWork.Done, secondWork.Done))
@@ -119,7 +118,7 @@ func TestShouldCapConcurrentResetAttempts(t *testing.T) {
 			}
 			link.attempts++
 			wantReset(t, first, link)
-			link.attempts = attemptLimit + 1
+			link.attempts = mocks.AttemptLimit + 1
 			wantReset(t, second, link)
 			fixture.wantLinks(t, link)
 		})

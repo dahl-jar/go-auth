@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 )
 
 //go:embed queries/read_users.sql
@@ -42,9 +44,9 @@ func EqualUserRow(first, second UserRow) bool {
 		first.Hash == second.Hash &&
 		first.CredentialVersion == second.CredentialVersion &&
 		first.Created.Equal(second.Created) &&
-		equalTime(first.Verified, second.Verified) &&
-		equalTime(first.Deleted, second.Deleted) &&
-		equalTime(first.Notice, second.Notice)
+		postgresstoretest.EqualTime(first.Verified, second.Verified) &&
+		postgresstoretest.EqualTime(first.Deleted, second.Deleted) &&
+		postgresstoretest.EqualTime(first.Notice, second.Notice)
 }
 
 func ReadUserPassword(tb testing.TB, ctx context.Context, pool *pgxpool.Pool, userID int64) (string, int) {

@@ -1,4 +1,4 @@
-package postgresstoretests
+package registrationstoretests
 
 import (
 	"context"
@@ -10,22 +10,25 @@ import (
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/registration"
 	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
 func TestShouldRejectUninitializedRegistrationStore(t *testing.T) {
-	ctx := canceled(t.Context())
-	for _, store := range []*postgresstore.RegistrationStore{nil, {}} {
-		checkRejectedRegistration(t, ctx, store, wantUninitialized)
+	ctx := postgresstoretest.Canceled(t.Context())
+	for name, store := range map[string]*postgresstore.RegistrationStore{"nil store": nil, "missing pool": {}} {
+		t.Run(name, func(t *testing.T) {
+			checkRejectedRegistration(t, ctx, store, postgresstoretest.WantUninitialized)
+		})
 	}
 }
 
 func TestShouldSkipCanceledWork(t *testing.T) {
 	t.Run("should reject work on cancellation", func(t *testing.T) {
 		fixture := newRegistrationFixture(t)
-		checkRejectedRegistration(t, canceled(fixture.ctx), fixture.store, func(t *testing.T, err error) {
+		checkRejectedRegistration(t, postgresstoretest.Canceled(fixture.ctx), fixture.store, func(t *testing.T, err error) {
 			t.Helper()
 			testlogs.WantError(t, err, context.Canceled)
 		})
@@ -45,7 +48,7 @@ func checkRejectedRegistration(t *testing.T, ctx context.Context, store verifica
 	t.Run("should not mark attempts", func(t *testing.T) {
 		digest := mocks.FirstDigest
 
-		verificationLink, err := store.MarkAttempt(ctx, digest, attemptLimit)
+		verificationLink, err := store.MarkAttempt(ctx, digest, mocks.AttemptLimit)
 
 		if verificationLink != nil {
 			t.Fatal("failed store returned a verification")

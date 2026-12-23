@@ -1,4 +1,4 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
 	"errors"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/dahl-jar/go-auth/library/credentials"
 	"github.com/dahl-jar/go-auth/library/credentials/deletion"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 )
 
 type deletionWork struct {
@@ -35,13 +36,13 @@ func wantRejectedDeletion(t *testing.T, result deletionWork, wantFailure func(*t
 	}
 }
 
-func seedDeletedUser(t *testing.T, fixture credentialFixture, name string, deleted time.Time) (int64, account) {
+func seedDeletedUser(t *testing.T, fixture credentialFixture, name string, deleted time.Time) (int64, postgresstoretest.Account) {
 	t.Helper()
 	user := fixture.user
-	user.name = name
-	user.email = name + "@example.com"
-	user.deleted = &deleted
-	return fixture.accounts.seed(t, fixture.accounts.pool, user), user
+	user.Name = name
+	user.Email = name + "@example.com"
+	user.Deleted = &deleted
+	return postgresstoretest.SeedAccount(t, fixture.ctx, fixture.pool, user), user
 }
 
 type deletionBatch struct {
@@ -51,9 +52,9 @@ type deletionBatch struct {
 	firstID    int64
 	secondID   int64
 	boundaryID int64
-	locked     account
-	tied       account
-	boundary   account
+	locked     postgresstoretest.Account
+	tied       postgresstoretest.Account
+	boundary   postgresstoretest.Account
 }
 
 func seedDeletionBatch(t *testing.T) deletionBatch {
@@ -61,7 +62,7 @@ func seedDeletionBatch(t *testing.T) deletionBatch {
 	const lockedAge = 4 * time.Minute
 	const oldestUnlockedAge = 2 * time.Minute
 	fixture := newCredentialFixture(t)
-	now := fixture.accounts.now
+	now := fixture.now
 	tiedAt := now.Add(-time.Microsecond)
 	batch := deletionBatch{fixture: fixture}
 	batch.lockedID, batch.locked = seedDeletedUser(t, fixture, "locked", now.Add(-lockedAge))
@@ -71,24 +72,24 @@ func seedDeletionBatch(t *testing.T) deletionBatch {
 	batch.boundaryID, batch.boundary = seedDeletedUser(t, fixture, "boundary", now)
 	holder := fixture
 	holder.userID = batch.lockedID
-	holder.holdCredentialOwner(t, fixture.accounts.ctx)
+	holder.holdCredentialOwner(t, fixture.ctx)
 	return batch
 }
 
 func (batch deletionBatch) wantRemainingUsers(t *testing.T, expectedCount int64) {
 	t.Helper()
-	accounts := batch.fixture.accounts
+	accounts := batch.fixture
 	batch.fixture.wantAccounts(t)
-	accounts.wantUser(t, batch.lockedID, batch.locked)
-	accounts.wantUser(t, batch.boundaryID, batch.boundary)
+	postgresstoretest.WantAccount(t, accounts.ctx, accounts.pool, batch.lockedID, batch.locked)
+	postgresstoretest.WantAccount(t, accounts.ctx, accounts.pool, batch.boundaryID, batch.boundary)
 	removed := []int64{batch.oldestID, batch.firstID}
 	if expectedCount == int64(len(removed)) {
-		accounts.wantUser(t, batch.secondID, batch.tied)
+		postgresstoretest.WantAccount(t, accounts.ctx, accounts.pool, batch.secondID, batch.tied)
 	} else {
 		removed = append(removed, batch.secondID)
 	}
 	for _, userID := range removed {
-		if _, err := accounts.read(userID); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := postgresstoretest.ReadAccount(accounts.ctx, accounts.pool, userID); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("want user %d purged, got %v", userID, err)
 		}
 	}

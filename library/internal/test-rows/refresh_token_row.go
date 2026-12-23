@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 )
 
 //go:embed queries/read_refresh_tokens.sql
@@ -28,13 +30,32 @@ func ReadRefreshTokens(tb testing.TB, ctx context.Context, pool *pgxpool.Pool) [
 	return readAll[RefreshTokenRow](tb, ctx, pool, ReadRefreshTokensQuery)
 }
 
-func EqualRefreshTokenRow(first, second RefreshTokenRow) bool {
+func equalRefreshToken(first, second RefreshTokenRow) bool {
 	return first.ID == second.ID &&
 		first.UserID == second.UserID &&
 		first.TokenHash == second.TokenHash &&
 		first.IssuedAt.Equal(second.IssuedAt) &&
 		first.ExpiresAt.Equal(second.ExpiresAt) &&
 		first.Persistent == second.Persistent &&
-		equalTime(first.RevokedAt, second.RevokedAt) &&
-		(first.ReplacedBy == second.ReplacedBy || first.ReplacedBy != nil && second.ReplacedBy != nil && *first.ReplacedBy == *second.ReplacedBy)
+		postgresstoretest.EqualTime(first.RevokedAt, second.RevokedAt) &&
+		equalID(first.ReplacedBy, second.ReplacedBy)
+}
+
+func equalID(first, second *int64) bool {
+	return first == second || first != nil && second != nil && *first == *second
+}
+
+func WantRefreshTokens(t *testing.T, rows []RefreshTokenRow, want ...RefreshTokenRow) bool {
+	t.Helper()
+	matches := len(rows) == len(want)
+	for position, row := range rows {
+		if position >= len(want) || !equalRefreshToken(row, want[position]) {
+			t.Errorf("unexpected token row %d at position %d", row.ID, position)
+			matches = false
+		}
+	}
+	if len(rows) != len(want) {
+		t.Errorf("got %d token rows, want %d", len(rows), len(want))
+	}
+	return matches
 }

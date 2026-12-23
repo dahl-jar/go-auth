@@ -1,4 +1,4 @@
-package postgresstoretests
+package schematests
 
 import (
 	"slices"
@@ -13,14 +13,14 @@ import (
 func TestShouldUpgradeSchema(t *testing.T) {
 	const emailCheck = "chk_app_user_email_lower"
 	user := postgresstoretest.User{Username: mocks.RegistrationUser, Email: mocks.MixedEmail, PasswordHash: mocks.FirstHash}
-	scripts := upgrades(t)
+	scripts := postgresstoretest.Upgrades(t)
 	t.Run("should normalize existing addresses on repeated upgrades", func(t *testing.T) {
-		pool, want := baselinePool(t, user)
+		pool, want := baselinePool(t, scripts[0], user)
 		var err error
 
 	upgrades:
 		for _, name := range scripts[1:] {
-			script := scriptText(t, name)
+			script := postgresstoretest.ScriptText(t, name)
 			for range upgradeRuns {
 				_, err = pool.Exec(t.Context(), script)
 				if err != nil {
@@ -39,7 +39,7 @@ func TestShouldUpgradeSchema(t *testing.T) {
 	})
 	t.Run("should preserve both addresses on collision", func(t *testing.T) {
 		pool := collisionPool(t, scripts, user)
-		script := scriptText(t, registrationUpgrade)
+		script := postgresstoretest.ScriptText(t, registrationUpgrade)
 
 		_, err := pool.Exec(t.Context(), script)
 
@@ -55,6 +55,6 @@ func TestShouldUpgradeSchema(t *testing.T) {
 
 		_, err := pool.Exec(t.Context(), mocks.SeedRegistrationUser, user.Username, user.Email, user.PasswordHash, now, nil, nil, nil, 0)
 
-		wantConstraint(t, err, emailCheck)
+		postgresstoretest.WantConstraint(t, err, emailCheck)
 	})
 }

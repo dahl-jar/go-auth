@@ -1,4 +1,4 @@
-package postgresstoretests
+package registrationstoretests
 
 import (
 	"context"
@@ -21,10 +21,7 @@ import (
 	"github.com/dahl-jar/go-auth/library/registration/verification"
 )
 
-const (
-	attemptLimit = 3
-	longName     = 51
-)
+const longName = 51
 
 type (
 	registrationFixture struct {
@@ -34,19 +31,10 @@ type (
 		now    time.Time
 		sealer *opaquetoken.Sealer
 	}
-	account struct {
-		name, email, hash         string
-		created                   time.Time
-		verified, deleted, notice *time.Time
-		version                   int
-	}
 	link struct {
 		email           string
 		issued, expires time.Time
 		attempts        int
-	}
-	rowReader interface {
-		QueryRow(context.Context, string, ...any) pgx.Row
 	}
 )
 
@@ -57,39 +45,6 @@ func newRegistrationFixture(t *testing.T) registrationFixture {
 	t.Cleanup(cancel)
 	sealer := testsetup.NewRandomTokenSealer(t)
 	return registrationFixture{ctx, pool, postgresstore.NewRegistrationStore(pool), mocks.RegistrationTime(), sealer}
-}
-
-func verifiedAccount() account {
-	issuedAt := mocks.RegistrationTime()
-	return account{name: mocks.RegistrationUser, email: mocks.RegistrationEmail, hash: mocks.FirstHash, created: issuedAt, verified: &issuedAt}
-}
-
-func (fixture registrationFixture) seed(t *testing.T, database rowReader, user account) int64 {
-	t.Helper()
-	var userID int64
-	row := database.QueryRow(fixture.ctx, mocks.SeedRegistrationUser, user.name, user.email, user.hash, user.created, user.verified, user.deleted, user.notice, user.version)
-	err := row.Scan(&userID)
-	testlogs.Must(t, err)
-	return userID
-}
-
-func (fixture registrationFixture) read(userID int64) (account, error) {
-	var user account
-	row := fixture.pool.QueryRow(fixture.ctx, mocks.ReadRegistrationUser, userID)
-	err := row.Scan(&user.name, &user.email, &user.hash, &user.created, &user.verified, &user.deleted, &user.notice, &user.version)
-	return user, err
-}
-
-func (fixture registrationFixture) wantUser(t *testing.T, userID int64, expected account) {
-	t.Helper()
-	user, err := fixture.read(userID)
-	testlogs.Must(t, err)
-	if user.name != expected.name || user.email != expected.email || user.hash != expected.hash || !user.created.Equal(expected.created) || user.version != expected.version {
-		t.Fatal("unexpected account credentials or creation time")
-	}
-	if !sameTime(user.verified, expected.verified) || !sameTime(user.deleted, expected.deleted) || !sameTime(user.notice, expected.notice) {
-		t.Fatal("unexpected account timestamps")
-	}
 }
 
 func (fixture registrationFixture) wantNoAccount(t *testing.T) {
@@ -109,12 +64,6 @@ func requireMissingEmail(ctx context.Context, transaction registration.Tx, email
 		return errors.New("unexpected email owner")
 	}
 	return err
-}
-
-func (fixture registrationFixture) execute(t *testing.T, query string, arguments ...any) {
-	t.Helper()
-	_, err := fixture.pool.Exec(fixture.ctx, query, arguments...)
-	testlogs.Must(t, err)
 }
 
 func (fixture registrationFixture) blocker(t *testing.T) pgx.Tx {
@@ -185,13 +134,6 @@ func (fixture registrationFixture) pendingLink(t *testing.T) (link, postgresstor
 	return verificationLink, fixture.queue(t, outbox.KindEmailVerification, verificationLink.email, false)
 }
 
-func wantLocked(t *testing.T, err error) {
-	t.Helper()
-	if !testlocks.HasCode(err, mocks.LockUnavailable) {
-		t.Fatal("expected row lock")
-	}
-}
-
 func (fixture registrationFixture) requireLockedOwner(transaction registration.Tx, userID int64) error {
 	owner, err := transaction.LockEmail(fixture.ctx, mocks.RegistrationEmail)
 	if err != nil {
@@ -211,7 +153,7 @@ func (fixture registrationFixture) holdEmail(t *testing.T) pgx.Tx {
 	t.Cleanup(func() { testlogs.Must(t, connection.Close(fixture.ctx)) })
 	blocker, err := connection.Begin(fixture.ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, fixture.ctx, blocker) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, fixture.ctx, blocker) })
 	_, err = blocker.Exec(fixture.ctx, mocks.HoldRegistrationEmail, mocks.RegistrationEmail)
 	testlogs.Must(t, err)
 	return blocker
@@ -219,45 +161,45 @@ func (fixture registrationFixture) holdEmail(t *testing.T) pgx.Tx {
 
 func (fixture registrationFixture) seedOwner(t *testing.T, state string) int64 {
 	t.Helper()
-	user := verifiedAccount()
+	user := postgresstoretest.VerifiedAccount()
 	switch state {
 	case "deleted":
-		user.deleted = new(fixture.now.Add(mocks.LinkInterval))
+		user.Deleted = new(fixture.now.Add(mocks.LinkInterval))
 	case "unverified":
-		user.verified = nil
+		user.Verified = nil
 	}
-	return fixture.seed(t, fixture.pool, user)
+	return postgresstoretest.SeedAccount(t, fixture.ctx, fixture.pool, user)
 }
 
-func (fixture registrationFixture) seedCompetingUser(t *testing.T, blocker pgx.Tx) account {
+func (fixture registrationFixture) seedCompetingUser(t *testing.T, blocker pgx.Tx) postgresstoretest.Account {
 	t.Helper()
-	user := verifiedAccount()
-	user.name, user.email = mocks.OtherUser, mocks.OtherEmail
-	fixture.seed(t, blocker, user)
+	user := postgresstoretest.VerifiedAccount()
+	user.Name, user.Email = mocks.OtherUser, mocks.OtherEmail
+	postgresstoretest.SeedAccount(t, fixture.ctx, blocker, user)
 	return user
 }
 
-func (fixture registrationFixture) seedDeletedOwner(t *testing.T) (account, int64) {
+func (fixture registrationFixture) seedDeletedOwner(t *testing.T) (postgresstoretest.Account, int64) {
 	t.Helper()
-	user := verifiedAccount()
-	user.deleted = new(fixture.now.Add(mocks.LinkInterval))
-	user.notice = &fixture.now
-	return user, fixture.seed(t, fixture.pool, user)
+	user := postgresstoretest.VerifiedAccount()
+	user.Deleted = new(fixture.now.Add(mocks.LinkInterval))
+	user.Notice = &fixture.now
+	return user, postgresstoretest.SeedAccount(t, fixture.ctx, fixture.pool, user)
 }
 
-func (fixture registrationFixture) noticeMessage(user account, issuedAt time.Time) mailRow {
-	want := fixture.mail(outbox.KindSignupAttempt, user.email)
+func (fixture registrationFixture) noticeMessage(user postgresstoretest.Account, issuedAt time.Time) postgresstoretest.OutboxRow {
+	want := fixture.mail(outbox.KindSignupAttempt, user.Email)
 	want.CreatedAt, want.NextAttemptAt, want.ExpiresAt = issuedAt, issuedAt, issuedAt.Add(mocks.LinkLifetime)
 	return want
 }
 
 func (fixture registrationFixture) rejectedToken(t *testing.T) []byte {
 	t.Helper()
-	fixture.execute(t, testlocks.RejectOutboxInsert)
+	postgresstoretest.Execute(t, fixture.ctx, fixture.pool, testlocks.RejectOutboxInsert)
 	return fixture.mail(outbox.KindEmailVerification, mocks.RegistrationEmail).SealedToken
 }
 
-func (fixture registrationFixture) seedVerificationMail(t *testing.T) (link, mailRow, mailRow) {
+func (fixture registrationFixture) seedVerificationMail(t *testing.T) (link, postgresstoretest.OutboxRow, postgresstoretest.OutboxRow) {
 	t.Helper()
 	fixture.now = postgresstoretest.DatabaseNow(t, fixture.pool)
 	other := issuedLink(mocks.OtherEmail, fixture.now)

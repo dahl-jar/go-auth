@@ -1,4 +1,4 @@
-package postgresstoretests
+package sessionstoretests
 
 import (
 	"context"
@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
@@ -51,71 +50,15 @@ func tokenFor(userID int64) session.NewRefreshToken {
 	return session.NewRefreshToken{UserID: userID, TokenHash: rand.Text(), IssuedAt: issued, ExpiresAt: issued.Add(time.Hour)}
 }
 
-func addToken(t *testing.T, pool *pgxpool.Pool, token session.NewRefreshToken) int64 {
-	t.Helper()
-
-	var tokenID int64
-	testlogs.Must(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&tokenID))
-	return tokenID
-}
-
-type tokenRecord struct {
-	session.NewRefreshToken
-	tokenID int64
-	revoked *time.Time
-	link    *int64
-}
-
-func (fixture sessionFixture) seed(t *testing.T, userID int64) tokenRecord {
+func (fixture sessionFixture) seed(t *testing.T, userID int64) testrows.RefreshTokenRow {
 	t.Helper()
 	token := tokenFor(userID)
-	return tokenRecord{NewRefreshToken: token, tokenID: addToken(t, fixture.pool, token)}
+	return testrows.RefreshTokenRow{ID: postgresstoretest.SeedToken(t, fixture.pool, token), UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
 }
 
-func (fixture sessionFixture) wantRows(t *testing.T, want ...tokenRecord) {
+func (fixture sessionFixture) wantTokens(t *testing.T, want ...testrows.RefreshTokenRow) {
 	t.Helper()
-	rows := testrows.ReadRefreshTokens(t, t.Context(), fixture.pool)
-	for position, row := range rows {
-		if position >= len(want) {
-			t.Errorf("unexpected token row %d at position %d", row.ID, position)
-			continue
-		}
-		expected := want[position]
-		wantRow := testrows.RefreshTokenRow{
-			ID:         expected.tokenID,
-			UserID:     expected.UserID,
-			TokenHash:  expected.TokenHash,
-			IssuedAt:   expected.IssuedAt,
-			ExpiresAt:  expected.ExpiresAt,
-			Persistent: expected.Persistent,
-			RevokedAt:  expected.revoked,
-			ReplacedBy: expected.link,
-		}
-		if !testrows.EqualRefreshTokenRow(row, wantRow) {
-			t.Errorf("unexpected token row %d at position %d", row.ID, position)
-		}
-	}
-	if len(rows) != len(want) {
-		t.Errorf("got %d rows, want %d", len(rows), len(want))
-	}
-}
-
-func sameTime(actual, expected *time.Time) bool {
-	return actual == expected || actual != nil && expected != nil && actual.Equal(*expected)
-}
-
-func same[T comparable](actual, expected *T) bool {
-	return actual == expected || actual != nil && expected != nil && *actual == *expected
-}
-
-func (fixture sessionFixture) bounded(t *testing.T) context.Context {
-	t.Helper()
-	if fixture.pool.Config().MaxConns != mocks.Contenders {
-		t.Fatal("wrong pool size")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), mocks.TestTimeout)
-	t.Cleanup(cancel)
-	return ctx
+	testrows.WantRefreshTokens(t, testrows.ReadRefreshTokens(t, t.Context(), fixture.pool), want...)
 }
 
 func (fixture sessionFixture) deleted(t *testing.T) int64 {
@@ -128,6 +71,31 @@ func (fixture sessionFixture) deleted(t *testing.T) int64 {
 type lookupResult struct {
 	locked, unlocked           session.StoredUser
 	probeError, errorFromStore error
+}
+
+func (fixture sessionFixture) lookupUserByIdentifier(ctx context.Context, username, email string) lookupResult {
+	var result lookupResult
+	result.errorFromStore = fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
+		var err error
+		result.locked, err = transaction.LockUserByIdentifier(ctx, username, email)
+		if err != nil {
+			return err
+		}
+		result.probeError = testlocks.Probe(ctx, fixture.pool, testlocks.ProbeUserLock, result.locked.ID)
+		result.unlocked, err = fixture.store.UserByIdentifier(ctx, username, email)
+		return err
+	})
+	return result
+}
+
+func (fixture sessionFixture) seedUsernameMatch(t *testing.T) (session.StoredUser, string, string) {
+	t.Helper()
+	name := strings.TrimSuffix(fixture.user.Email, mocks.Domain)
+	usernameMatch := newUser()
+	usernameMatch.Username = strings.ToUpper(name) + mocks.Domain
+	usernameMatchID := postgresstoretest.InsertUser(t, fixture.pool, usernameMatch)
+	expected := session.StoredUser{ID: usernameMatchID, PasswordHash: usernameMatch.PasswordHash, EmailVerified: true, CredentialVersion: mocks.Version}
+	return expected, strings.ToUpper(fixture.user.Email), fixture.user.Email
 }
 
 func wantMatchingLookups(t *testing.T, result lookupResult) {
@@ -153,17 +121,12 @@ func (fixture sessionFixture) shadowedEmail(t *testing.T) (int64, string) {
 	return userID, user.Email
 }
 
-func (fixture sessionFixture) unavailableUser(t *testing.T, deleted bool) (postgresstoretest.User, int64, string) {
+func (fixture sessionFixture) seedDeletedUser(t *testing.T) (postgresstoretest.User, int64, string) {
 	t.Helper()
 	user := newUser()
-	user.Deleted = deleted
-	var userID int64
-	tokenHash := rand.Text()
-	if deleted {
-		userID = postgresstoretest.InsertUser(t, fixture.pool, user)
-		tokenHash = fixture.seed(t, userID).TokenHash
-	}
-	return user, userID, tokenHash
+	user.Deleted = true
+	userID := postgresstoretest.InsertUser(t, fixture.pool, user)
+	return user, userID, fixture.seed(t, userID).TokenHash
 }
 
 func wantMissingUser(t *testing.T, err error) {
@@ -191,7 +154,7 @@ func (fixture sessionFixture) revokeRefreshToken(ctx context.Context, tokenHash 
 	return changed, err
 }
 
-func (fixture sessionFixture) requireRevokedToken(t *testing.T, token tokenRecord) {
+func (fixture sessionFixture) requireRevokedToken(t *testing.T, token testrows.RefreshTokenRow) {
 	t.Helper()
 	changed, err := fixture.revokeRefreshToken(t.Context(), token.TokenHash, rotationTime)
 	wantRevocation(t, changed, err)
@@ -213,26 +176,33 @@ func wantNoRevocation(t *testing.T, changed bool, err error) {
 	}
 }
 
-func (fixture sessionFixture) successor(t *testing.T, prior *tokenRecord, when time.Time) tokenRecord {
+func (fixture sessionFixture) successor(t *testing.T, prior *testrows.RefreshTokenRow, when time.Time) testrows.RefreshTokenRow {
 	t.Helper()
-	next := tokenRecord{NewRefreshToken: prior.NewRefreshToken}
+	next := testrows.RefreshTokenRow{UserID: prior.UserID, ExpiresAt: prior.ExpiresAt, Persistent: prior.Persistent}
 	next.TokenHash, next.IssuedAt = rand.Text(), when
 	insertedID, err := rotateRefreshToken(t.Context(), fixture.store, prior.TokenHash, next.TokenHash, when)
 	testlogs.Must(t, err)
-	next.tokenID = insertedID
-	prior.revoked, prior.link = &when, &next.tokenID
+	next.ID = insertedID
+	prior.RevokedAt, prior.ReplacedBy = &when, &next.ID
 	return next
 }
 
-func (fixture sessionFixture) crossOwnerChain(t *testing.T) (tokenRecord, tokenRecord) {
+func (fixture sessionFixture) rotatedPair(t *testing.T) (testrows.RefreshTokenRow, testrows.RefreshTokenRow) {
+	t.Helper()
+	original := fixture.seed(t, fixture.userID)
+	next := fixture.successor(t, &original, rotationTime)
+	return original, next
+}
+
+func (fixture sessionFixture) crossOwnerChain(t *testing.T) (testrows.RefreshTokenRow, testrows.RefreshTokenRow) {
 	t.Helper()
 	first := fixture.seed(t, fixture.userID)
 	other := fixture.seed(t, postgresstoretest.InsertUser(t, fixture.pool, newUser()))
 	ctx := t.Context()
 	testlogs.Must(t, fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-		return transaction.MarkRefreshTokenRotated(ctx, first.tokenID, other.tokenID, rotationTime)
+		return transaction.MarkRefreshTokenRotated(ctx, first.ID, other.ID, rotationTime)
 	}))
-	first.revoked, first.link = &rotationTime, &other.tokenID
+	first.RevokedAt, first.ReplacedBy = &rotationTime, &other.ID
 	return first, other
 }
 
@@ -243,7 +213,7 @@ func (fixture sessionFixture) revokeUserRefreshTokens(ctx context.Context, userI
 	})
 }
 
-func (fixture sessionFixture) group(t *testing.T) (tokenRecord, tokenRecord, tokenRecord, tokenRecord) {
+func (fixture sessionFixture) group(t *testing.T) (testrows.RefreshTokenRow, testrows.RefreshTokenRow, testrows.RefreshTokenRow, testrows.RefreshTokenRow) {
 	t.Helper()
 	other := postgresstoretest.InsertUser(t, fixture.pool, newUser())
 	return fixture.seed(t, fixture.userID), fixture.seed(t, fixture.userID), fixture.seed(t, fixture.userID), fixture.seed(t, other)
@@ -312,29 +282,18 @@ func rotateConcurrently(rotate func(string) rotationResult) (rotationAttempt, ro
 	return <-results, <-results
 }
 
-func (fixture sessionFixture) wantSingleRotation(t *testing.T, token tokenRecord, winner, loser rotationAttempt) (tokenRecord, tokenRecord) {
+func (fixture sessionFixture) wantSingleRotation(t *testing.T, token testrows.RefreshTokenRow, winner, loser rotationAttempt) {
 	t.Helper()
 	testlogs.Must(t, winner.err)
 	testlogs.Must(t, loser.err)
 	if winner.insertedID == 0 {
 		winner, loser = loser, winner
 	}
-	if winner.insertedID <= 0 || winner.replacedBy != nil || loser.insertedID != 0 || !same(loser.replacedBy, &winner.insertedID) {
+	if winner.insertedID <= 0 || winner.replacedBy != nil || loser.insertedID != 0 || loser.replacedBy == nil || *loser.replacedBy != winner.insertedID {
 		t.Fatal("expected one linked rotation")
 	}
-	next := tokenRecord{NewRefreshToken: token.NewRefreshToken, tokenID: winner.insertedID}
+	next := testrows.RefreshTokenRow{ID: winner.insertedID, UserID: token.UserID, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
 	next.TokenHash, next.IssuedAt = winner.tokenHash, rotationTime
-	token.revoked, token.link = &rotationTime, &next.tokenID
-	fixture.wantRows(t, token, next)
-	return token, next
-}
-
-func (fixture sessionFixture) holdOwner(t *testing.T, ctx context.Context) (pgx.Tx, int64) {
-	t.Helper()
-	holder, err := fixture.pool.Begin(ctx)
-	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, ctx, holder) })
-	var userID int64
-	testlogs.Must(t, holder.QueryRow(ctx, mocks.HoldUser, fixture.userID).Scan(&userID))
-	return holder, userID
+	token.RevokedAt, token.ReplacedBy = &rotationTime, &next.ID
+	fixture.wantTokens(t, token, next)
 }

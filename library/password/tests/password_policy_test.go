@@ -136,23 +136,14 @@ func TestShouldMatchOnlyWholePasswords(t *testing.T) {
 	})
 }
 
-func TestShouldReturnApplicationResult(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		want error
-	}{
-		{"should return the original refusal", errors.New("application refusal")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			check := applicationCheck{result: tc.want}
-			policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{MinLength: minimum, Check: check.record})
+func TestShouldReturnApplicationRefusal(t *testing.T) {
+	ctx := t.Context()
+	check := applicationCheck{result: errors.New("application refusal")}
+	policy := testsetup.NewPasswordPolicy(t, password.PolicyConfig{MinLength: minimum, Check: check.record})
 
-			err := policy.Validate(ctx, mocks.Mixed)
+	err := policy.Validate(ctx, mocks.Mixed)
 
-			check.wantResult(t, ctx, err)
-		})
-	}
+	check.wantResult(t, ctx, err)
 }
 
 func runPolicyCases(t *testing.T, policy *password.Policy, examples []policyCase) {

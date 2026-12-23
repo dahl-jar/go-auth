@@ -1,4 +1,4 @@
-package postgresstoretests
+package registrationstoretests
 
 import (
 	"cmp"
@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/outbox"
@@ -26,7 +25,7 @@ func issuedLink(email string, issuedAt time.Time) link {
 
 func (fixture registrationFixture) addLink(t *testing.T, digest string, verificationLink link) {
 	t.Helper()
-	fixture.execute(t, mocks.SeedVerificationToken, verificationLink.email, digest, verificationLink.issued, verificationLink.expires)
+	postgresstoretest.Execute(t, fixture.ctx, fixture.pool, mocks.SeedVerificationToken, verificationLink.email, digest, verificationLink.issued, verificationLink.expires)
 }
 
 func (fixture registrationFixture) wantLink(t *testing.T, digest string, expected link) {
@@ -124,17 +123,10 @@ func requireVerification(ctx context.Context, transaction registration.Tx) (*reg
 	return locked, nil
 }
 
-func wantConstraint(t *testing.T, err error, name string) {
-	t.Helper()
-	if !testlocks.HasCode(err, mocks.CheckViolation) || !testlocks.HasConstraint(err, name) {
-		t.Fatalf("expected violation of %s, got %v", name, err)
-	}
-}
-
 func (fixture registrationFixture) mark(t *testing.T, count int) {
 	t.Helper()
 	for range count {
-		verificationLink, err := fixture.store.MarkAttempt(fixture.ctx, mocks.FirstDigest, attemptLimit)
+		verificationLink, err := fixture.store.MarkAttempt(fixture.ctx, mocks.FirstDigest, mocks.AttemptLimit)
 		testlogs.Must(t, err)
 		if verificationLink == nil {
 			t.Fatal("missing attempt")
@@ -144,7 +136,7 @@ func (fixture registrationFixture) mark(t *testing.T, count int) {
 
 func wantVerification(t *testing.T, storedVerification *registration.StoredVerification, want link) {
 	t.Helper()
-	if storedVerification == nil || storedVerification.Email != want.email || !utc(storedVerification.ExpiresAt, want.expires) || storedVerification.Attempts != want.attempts {
+	if storedVerification == nil || storedVerification.Email != want.email || !postgresstoretest.UTC(storedVerification.ExpiresAt, want.expires) || storedVerification.Attempts != want.attempts {
 		t.Fatalf("unexpected verification: %+v", storedVerification)
 	}
 }
@@ -162,14 +154,6 @@ func runInterruptedTransaction(ctx context.Context, store verification.Store, wo
 	return nil, store.InTransaction(ctx, work)
 }
 
-func wantPurge(t *testing.T, count int64, err error, want int64) {
-	t.Helper()
-	testlogs.Must(t, err)
-	if count != want {
-		t.Fatalf("deleted %d links, want %d", count, want)
-	}
-}
-
 func (fixture registrationFixture) expiredLinks(t *testing.T) []link {
 	t.Helper()
 	digests := []string{mocks.FirstDigest, mocks.NextDigest, mocks.ThirdDigest}
@@ -185,7 +169,7 @@ func (fixture registrationFixture) expiredLinks(t *testing.T) []link {
 func (fixture registrationFixture) lockOldest(t *testing.T) {
 	t.Helper()
 	blocker := fixture.blocker(t)
-	t.Cleanup(func() { rollback(t, fixture.ctx, blocker) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, fixture.ctx, blocker) })
 	_, err := blocker.Exec(fixture.ctx, mocks.ProbeVerificationToken, mocks.FirstDigest)
 	testlogs.Must(t, err)
 	fixture.limitWait(t)
@@ -200,11 +184,11 @@ type attemptCase struct {
 func (fixture registrationFixture) seedAttempt(t *testing.T, tc attemptCase) (link, int) {
 	t.Helper()
 	if tc.owner {
-		user := verifiedAccount()
+		user := postgresstoretest.VerifiedAccount()
 		if tc.deleted {
-			user.deleted = new(fixture.now.Add(mocks.LinkInterval))
+			user.Deleted = new(fixture.now.Add(mocks.LinkInterval))
 		}
-		fixture.seed(t, fixture.pool, user)
+		postgresstoretest.SeedAccount(t, fixture.ctx, fixture.pool, user)
 	}
 	issuedAt := fixture.now
 	if tc.expired {
@@ -216,7 +200,7 @@ func (fixture registrationFixture) seedAttempt(t *testing.T, tc attemptCase) (li
 		fixture.addLink(t, mocks.NextDigest, verificationLink)
 	}
 	fixture.mark(t, tc.prior)
-	limit := cmp.Or(tc.limit, attemptLimit)
+	limit := cmp.Or(tc.limit, mocks.AttemptLimit)
 	return verificationLink, limit
 }
 
@@ -265,5 +249,5 @@ func wantLockedVerification(t *testing.T, digest string, storedVerification *reg
 		return
 	}
 	wantVerification(t, storedVerification, verificationLink)
-	wantLocked(t, lockError)
+	postgresstoretest.WantLocked(t, lockError)
 }

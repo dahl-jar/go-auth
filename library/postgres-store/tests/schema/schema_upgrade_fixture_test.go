@@ -1,8 +1,6 @@
-package postgresstoretests
+package schematests
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,8 +12,6 @@ import (
 
 const (
 	registrationUpgrade = "0002_registration.sql"
-	upgradesDir         = "../upgrades"
-	baseline            = "0000_session.sql"
 	upgradeRuns         = 2
 )
 
@@ -32,29 +28,6 @@ func catalog(t *testing.T, pool *pgxpool.Pool) []string {
 	}
 	testlogs.Must(t, rows.Err())
 	return items
-}
-
-func upgrades(t *testing.T) []string {
-	t.Helper()
-	entries, err := os.ReadDir(upgradesDir)
-	testlogs.Must(t, err)
-	var scripts []string
-	for _, entry := range entries {
-		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".sql" {
-			scripts = append(scripts, entry.Name())
-		}
-	}
-	if len(scripts) <= 1 || scripts[0] != baseline {
-		t.Fatal("missing baseline or upgrade")
-	}
-	return scripts
-}
-
-func scriptText(t *testing.T, name string) string {
-	t.Helper()
-	script, err := os.ReadFile(filepath.Join(upgradesDir, name))
-	testlogs.Must(t, err)
-	return string(script)
 }
 
 func emailExists(t *testing.T, pool *pgxpool.Pool, email string) bool {
@@ -80,7 +53,7 @@ func wantNoEmail(t *testing.T, pool *pgxpool.Pool, email string) {
 	}
 }
 
-func baselinePool(t *testing.T, user postgresstoretest.User) (*pgxpool.Pool, []string) {
+func baselinePool(t *testing.T, script string, user postgresstoretest.User) (*pgxpool.Pool, []string) {
 	t.Helper()
 	pool := postgresstoretest.NewEmptyPool(t)
 	fresh := postgresstoretest.NewPool(t)
@@ -88,7 +61,7 @@ func baselinePool(t *testing.T, user postgresstoretest.User) (*pgxpool.Pool, []s
 	if len(catalog(t, pool)) != 0 || len(want) == 0 {
 		t.Fatal("unexpected initial catalogs")
 	}
-	base := scriptText(t, baseline)
+	base := postgresstoretest.ScriptText(t, script)
 	_, err := pool.Exec(t.Context(), base)
 	testlogs.Must(t, err)
 	postgresstoretest.InsertUser(t, pool, user)
@@ -102,7 +75,7 @@ func collisionPool(t *testing.T, scripts []string, user postgresstoretest.User) 
 		if name == registrationUpgrade {
 			break
 		}
-		script := scriptText(t, name)
+		script := postgresstoretest.ScriptText(t, name)
 		_, err := pool.Exec(t.Context(), script)
 		testlogs.Must(t, err)
 	}

@@ -1,4 +1,4 @@
-package postgresstoretests
+package credentialstoretests
 
 import (
 	"context"
@@ -9,12 +9,13 @@ import (
 	"github.com/dahl-jar/go-auth/library/credentials/deletion"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
 
 func TestShouldRejectUnavailableDeletionWork(t *testing.T) {
 	fixture := newCredentialFixture(t)
-	store := postgresstore.NewDeletionStore(fixture.accounts.pool)
+	store := postgresstore.NewDeletionStore(fixture.pool)
 	wantCanceled := func(t *testing.T, err error) {
 		t.Helper()
 		if !errors.Is(err, context.Canceled) {
@@ -26,12 +27,12 @@ func TestShouldRejectUnavailableDeletionWork(t *testing.T) {
 		store       *postgresstore.DeletionStore
 		wantFailure func(*testing.T, error)
 	}{
-		{"should reject work for nil canceled", nil, wantUninitialized},
-		{"should reject work for zero canceled", &postgresstore.DeletionStore{}, wantUninitialized},
+		{"should reject work for nil canceled", nil, postgresstoretest.WantUninitialized},
+		{"should reject work for zero canceled", &postgresstore.DeletionStore{}, postgresstoretest.WantUninitialized},
 		{"should skip work for canceled", store, wantCanceled},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			ctx := canceled(t.Context())
+			ctx := postgresstoretest.Canceled(t.Context())
 			now := mocks.RegistrationTime()
 			var result deletionWork
 
@@ -47,15 +48,15 @@ func TestShouldRejectUnavailableDeletionWork(t *testing.T) {
 func TestShouldMarkOnlyLiveUsersDeleted(t *testing.T) {
 	t.Run("should mark live user", func(t *testing.T) {
 		fixture := newCredentialFixture(t)
-		store := postgresstore.NewDeletionStore(fixture.accounts.pool)
-		ctx, now := fixture.accounts.ctx, fixture.accounts.now
+		store := postgresstore.NewDeletionStore(fixture.pool)
+		ctx, now := fixture.ctx, fixture.now
 
 		err := store.InTransaction(ctx, func(transaction deletion.Tx) error {
 			return transaction.MarkUserDeleted(ctx, fixture.userID, now)
 		})
 
 		testlogs.Must(t, err)
-		fixture.user.deleted = &now
+		fixture.user.Deleted = &now
 		owner, err := store.UserByID(ctx, fixture.userID)
 		testlogs.Must(t, err)
 		fixture.wantOwner(t, owner)
@@ -63,8 +64,8 @@ func TestShouldMarkOnlyLiveUsersDeleted(t *testing.T) {
 	})
 	t.Run("should preserve deleted user", func(t *testing.T) {
 		fixture := newCredentialFixture(t)
-		store := postgresstore.NewDeletionStore(fixture.accounts.pool)
-		ctx, now := fixture.accounts.ctx, fixture.accounts.now
+		store := postgresstore.NewDeletionStore(fixture.pool)
+		ctx, now := fixture.ctx, fixture.now
 		targetID, target := seedDeletedUser(t, fixture, "deleted", now.Add(-time.Minute))
 
 		err := store.InTransaction(ctx, func(transaction deletion.Tx) error {
@@ -72,7 +73,7 @@ func TestShouldMarkOnlyLiveUsersDeleted(t *testing.T) {
 		})
 
 		fixture.wantMissingRow(t, err)
-		fixture.accounts.wantUser(t, targetID, target)
+		postgresstoretest.WantAccount(t, fixture.ctx, fixture.pool, targetID, target)
 		fixture.wantAccounts(t)
 	})
 }
@@ -91,12 +92,12 @@ func TestShouldPurgeOldestUnlockedUsers(t *testing.T) {
 	} {
 		t.Run("should purge oldest unlocked users for "+testCase.name, func(t *testing.T) {
 			batch := seedDeletionBatch(t)
-			accounts := batch.fixture.accounts
+			accounts := batch.fixture
 			store := postgresstore.NewDeletionStore(accounts.pool)
 
 			count, err := store.DeleteUsersDeletedBefore(accounts.ctx, accounts.now, testCase.limit)
 
-			wantPurge(t, count, err, testCase.count)
+			postgresstoretest.WantPurge(t, count, err, testCase.count)
 			batch.wantRemainingUsers(t, testCase.count)
 		})
 	}

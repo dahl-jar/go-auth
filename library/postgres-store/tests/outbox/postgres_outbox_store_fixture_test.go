@@ -1,4 +1,4 @@
-package postgresstoretests
+package outboxstoretests
 
 import (
 	"bytes"
@@ -27,7 +27,7 @@ const (
 	retryCap        = 35 * time.Second
 	messageLifetime = time.Hour
 
-	claimPath = "../queries/outbox/claim_due_message.sql"
+	claimPath = "../../queries/outbox/claim_due_message.sql"
 )
 
 type (
@@ -73,7 +73,7 @@ func (fixture outboxFixture) seed(t *testing.T, row mailRow) mailRow {
 func (fixture outboxFixture) requireSeededNotice(t *testing.T, row mailRow) mailRow {
 	t.Helper()
 	selected := fixture.seed(t, row)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 	return selected
 }
 
@@ -85,25 +85,8 @@ func (fixture outboxFixture) leased(t *testing.T) mailRow {
 	return fixture.seed(t, row)
 }
 
-func (fixture outboxFixture) wantRows(t *testing.T, want ...mailRow) {
-	t.Helper()
-	rows := postgresstoretest.ReadOutboxRows(t, fixture.pool)
-	if len(rows) != len(want) {
-		t.Fatalf("got %d rows, want %d", len(rows), len(want))
-	}
-	for i, row := range rows {
-		if !testrows.EqualOutboxRow(row, want[i]) {
-			t.Fatalf("unexpected row at %d", i)
-		}
-	}
-}
-
 func sameSeal(actual, expected []byte) bool {
 	return (actual == nil) == (expected == nil) && bytes.Equal(actual, expected)
-}
-
-func utc(actual, expected time.Time) bool {
-	return actual.Location() == time.UTC && actual.Equal(expected)
 }
 
 func hold() outbox.Hold {
@@ -132,7 +115,7 @@ func wantMessage(t *testing.T, result claimResult, row mailRow) {
 	if !sameSeal(result.claim.SealedToken, row.SealedToken) {
 		t.Fatal("wrong sealed token")
 	}
-	if !result.found || message.ID != row.ID || message.Kind != row.Kind || message.Recipient != row.Recipient || message.Token != "" || !utc(message.ExpiresAt, row.ExpiresAt) {
+	if !result.found || message.ID != row.ID || message.Kind != row.Kind || message.Recipient != row.Recipient || message.Token != "" || !postgresstoretest.UTC(message.ExpiresAt, row.ExpiresAt) {
 		t.Fatal("wrong claimed message")
 	}
 }
@@ -150,21 +133,6 @@ func claimTime(t *testing.T, claim outbox.Claim, before, after time.Time) time.T
 func (fixture outboxFixture) clock(t *testing.T) time.Time {
 	t.Helper()
 	return postgresstoretest.DatabaseNow(t, fixture.pool)
-}
-
-func rollback(t *testing.T, ctx context.Context, transaction pgx.Tx) {
-	t.Helper()
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), mocks.TestTimeout)
-	defer cancel()
-	if err := transaction.Rollback(cleanup); !errors.Is(err, pgx.ErrTxClosed) {
-		testlogs.Must(t, err)
-	}
-}
-
-func canceled(ctx context.Context) context.Context {
-	child, cancel := context.WithCancel(ctx)
-	cancel()
-	return child
 }
 
 func (fixture outboxFixture) wantClaimedRow(t *testing.T, result claimResult, row mailRow, before time.Time) mailRow {
@@ -201,7 +169,7 @@ func (fixture outboxFixture) lockRow(t *testing.T, selected mailRow) pgx.Tx {
 	t.Helper()
 	transaction, err := fixture.pool.Begin(fixture.ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, fixture.ctx, transaction) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, fixture.ctx, transaction) })
 	var messageID int64
 	err = transaction.QueryRow(fixture.ctx, mocks.LockOutboxRow, selected.ID).Scan(&messageID)
 	testlogs.Must(t, err)
@@ -222,14 +190,7 @@ func (fixture outboxFixture) wantRetry(t *testing.T, selected, other mailRow, be
 	if selected.NextAttemptAt.Before(before.Add(retryDelay)) || selected.NextAttemptAt.After(after.Add(retryDelay)) {
 		t.Fatal("wrong retry time")
 	}
-	fixture.wantRows(t, selected, other)
-}
-
-func wantUninitialized(t *testing.T, failure error) {
-	t.Helper()
-	if failure == nil || failure.Error() != "postgresstore: uninitialized store" {
-		t.Fatal("wrong initialization error", failure)
-	}
+	testrows.WantOutboxRows(t, fixture.pool, selected, other)
 }
 
 func (fixture outboxFixture) boundary(t *testing.T) (mailRow, string, pgx.Tx, time.Time) {
@@ -241,7 +202,7 @@ func (fixture outboxFixture) boundary(t *testing.T) (mailRow, string, pgx.Tx, ti
 	testlogs.Must(t, err)
 	transaction, err := fixture.pool.Begin(fixture.ctx)
 	testlogs.Must(t, err)
-	t.Cleanup(func() { rollback(t, fixture.ctx, transaction) })
+	t.Cleanup(func() { postgresstoretest.Rollback(t, fixture.ctx, transaction) })
 	var instant time.Time
 	err = transaction.QueryRow(fixture.ctx, mocks.SetOutboxBoundary, selected.ID).Scan(&instant)
 	testlogs.Must(t, err)
@@ -258,5 +219,5 @@ func (fixture outboxFixture) wantBoundary(t *testing.T, transaction pgx.Tx, clai
 	selected.ExpiresAt = instant
 	selected.AttemptCount = 1
 	selected.NextAttemptAt = instant.Add(leaseDuration + retryDelay)
-	fixture.wantRows(t, selected)
+	testrows.WantOutboxRows(t, fixture.pool, selected)
 }

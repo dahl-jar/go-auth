@@ -129,13 +129,7 @@ func (transaction sessionTx) InsertRefreshToken(ctx context.Context, token sessi
 
 func (transaction sessionTx) MarkRefreshTokenRotated(ctx context.Context, tokenID, replacedBy int64, rotatedAt time.Time) error {
 	commandTag, err := transaction.tx.Exec(ctx, markRefreshTokenRotated, tokenID, replacedBy, rotatedAt)
-	if err != nil {
-		return err
-	}
-	if commandTag.RowsAffected() == 0 {
-		return session.ErrRefreshTokenNotFound
-	}
-	return nil
+	return requireRow(commandTag, err, session.ErrRefreshTokenNotFound)
 }
 
 func (transaction sessionTx) RevokeRefreshToken(ctx context.Context, tokenHash string, revokedAt time.Time) (bool, error) {
@@ -171,11 +165,5 @@ func (transaction sessionTx) RevokeUserRefreshTokens(ctx context.Context, userID
 
 func (transaction sessionTx) ReplacePasswordHash(ctx context.Context, userID int64, passwordHash string) error {
 	commandTag, err := transaction.tx.Exec(ctx, replacePasswordHash, userID, passwordHash)
-	if err != nil {
-		return err
-	}
-	if commandTag.RowsAffected() == 0 {
-		return session.ErrUserNotFound
-	}
-	return nil
+	return requireRow(commandTag, err, session.ErrUserNotFound)
 }
