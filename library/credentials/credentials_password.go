@@ -29,7 +29,7 @@ type PasswordCheck struct {
 var _ slog.LogValuer = PasswordCheck{}
 
 func (check PasswordCheck) LogValue() slog.Value {
-	return slog.StringValue("[redacted]")
+	return slog.StringValue(redacted)
 }
 
 func VerifyCurrentPassword(ctx context.Context, check PasswordCheck) (string, error) {

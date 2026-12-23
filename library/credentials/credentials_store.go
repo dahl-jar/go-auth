@@ -2,6 +2,7 @@ package credentials
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 type StoredUser struct {
 	ID           int64
 	Email        string
-	PasswordHash string
+	PasswordHash string `json:"-"`
 	Deleted      bool
 }
 
@@ -35,8 +36,16 @@ type Tx interface {
 	Enqueue(ctx context.Context, message outbox.Message, sealedToken []byte, timestamp time.Time) (int64, error)
 }
 
+const redacted = "[redacted]"
+
 var _ slog.LogValuer = StoredUser{}
 
 func (user StoredUser) LogValue() slog.Value {
-	return slog.StringValue("[redacted]")
+	return slog.StringValue(redacted)
+}
+
+var _ fmt.Formatter = StoredUser{}
+
+func (user StoredUser) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
 }
