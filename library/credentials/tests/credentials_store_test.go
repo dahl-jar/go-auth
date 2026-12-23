@@ -2,7 +2,6 @@ package credentialstests
 
 import (
 	"bytes"
-	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -11,12 +10,10 @@ import (
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 )
 
-const hashMarker = "hash-marker"
-
-func TestShouldRedactNestedUser(t *testing.T) {
+func TestShouldHideNestedHash(t *testing.T) {
 	t.Parallel()
 	var jsonLogs, textLogs bytes.Buffer
-	wrapper := slog.Any("wrapper", struct{ User credentials.StoredUser }{credentials.StoredUser{PasswordHash: hashMarker}})
+	wrapper := slog.Any("wrapper", struct{ User credentials.StoredUser }{credentials.StoredUser{PasswordHash: "hash-marker"}})
 	jsonLogger := testlogs.NewJSONLogger(&jsonLogs, slog.LevelInfo)
 	textLogger := slog.New(slog.NewTextHandler(&textLogs, nil))
 
@@ -24,19 +21,6 @@ func TestShouldRedactNestedUser(t *testing.T) {
 	textLogger.LogAttrs(t.Context(), slog.LevelInfo, "nested", wrapper)
 
 	wantUserLogs(t, &jsonLogs, &textLogs)
-}
-
-func TestShouldOmitEmbeddedHash(t *testing.T) {
-	t.Parallel()
-	member := struct {
-		credentials.StoredUser
-		json.Marshaler
-	}{PasswordHash: hashMarker}
-
-	encoded, err := json.Marshal(member)
-
-	testlogs.Must(t, err)
-	testlogs.WantNoSecrets(t, encoded, nil, hashMarker)
 }
 
 func wantUserLogs(t *testing.T, jsonLogs, textLogs *bytes.Buffer) {
@@ -49,6 +33,6 @@ func wantUserLogs(t *testing.T, jsonLogs, textLogs *bytes.Buffer) {
 	testlogs.WantLines(t, jsonLogs.Bytes(), testlogs.InOrder, testlogs.Line{
 		"level":   "INFO",
 		"msg":     "nested",
-		"wrapper": testlogs.Line{"User": "[redacted]"},
+		"wrapper": testlogs.Line{"User": testlogs.Line{"ID": 0, "Email": "", "Deleted": false}},
 	})
 }

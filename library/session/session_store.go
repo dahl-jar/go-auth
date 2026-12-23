@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -61,12 +60,6 @@ var _ fmt.Formatter = StoredUser{}
 
 func (user StoredUser) Format(state fmt.State, _ rune) {
 	_, _ = fmt.Fprint(state, redacted)
-}
-
-var _ json.Marshaler = StoredUser{}
-
-func (user StoredUser) MarshalJSON() ([]byte, error) {
-	return json.Marshal(redacted)
 }
 
 var _ slog.LogValuer = NewRefreshToken{}

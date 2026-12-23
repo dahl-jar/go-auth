@@ -63,7 +63,7 @@ func sessionLogCases() (session.Config, []logCase) {
 	}{
 		{"stored user value", userEvent, user},
 		{"stored user pointer", userEvent, &user},
-		{"wrapped user", logEvent{"wrapper", "nested", testlogs.Line{"User": replacement}, "{User:" + replacement + "}"}, struct{ User session.StoredUser }{user}},
+		{"wrapped user", logEvent{"wrapper", "nested", testlogs.Line{"User": testlogs.Line{"ID": 0, "EmailVerified": false, "CredentialVersion": 0}}, "{User:" + replacement + "}"}, struct{ User session.StoredUser }{user}},
 		{"refresh token value", tokenEvent, token},
 		{"refresh token pointer", tokenEvent, &token},
 		{"config value", logEvent{recordKey, "config", replacement, replacement}, config},
