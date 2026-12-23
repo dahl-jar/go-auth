@@ -136,6 +136,7 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 	token := fixture.seed(t, fixture.userID)
 	var ownerProbe, tokenProbe error
 	var ownerID, lockedID int64
+	var expiry time.Time
 	var version int
 	var deleted bool
 
@@ -151,11 +152,15 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 		}
 		row, err := transaction.LockRefreshToken(ctx, token.TokenHash)
 		lockedID = row.ID
+		expiry = row.ExpiresAt
 		tokenProbe = testlocks.Probe(ctx, fixture.pool, mocks.ProbeToken, token.tokenID)
 		return err
 	})
 
 	testlogs.Must(t, err)
+	if !utc(expiry, token.ExpiresAt) {
+		t.Error("expected seeded expiry in UTC")
+	}
 	if deleted || ownerID != fixture.userID || version != mocks.Version || !testlocks.HasCode(ownerProbe, mocks.LockUnavailable) {
 		t.Error("owner lock or version missing")
 	}
