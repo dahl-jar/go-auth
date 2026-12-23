@@ -90,8 +90,9 @@ func (fixture sessionFixture) lookupUserByIdentifier(ctx context.Context, userna
 
 func (fixture sessionFixture) seedUsernameMatch(t *testing.T) (session.StoredUser, string, string) {
 	t.Helper()
+	name := strings.TrimSuffix(fixture.user.Email, mocks.Domain)
 	usernameMatch := newUser()
-	usernameMatch.Username = fixture.user.Email
+	usernameMatch.Username = strings.ToUpper(name) + mocks.Domain
 	usernameMatchID := postgresstoretest.InsertUser(t, fixture.pool, usernameMatch)
 	expected := session.StoredUser{ID: usernameMatchID, PasswordHash: usernameMatch.PasswordHash, EmailVerified: true, CredentialVersion: mocks.Version}
 	return expected, strings.ToUpper(fixture.user.Email), fixture.user.Email

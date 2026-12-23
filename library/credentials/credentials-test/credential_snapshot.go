@@ -54,6 +54,9 @@ func (snapshot Snapshot) check(t *testing.T, want Snapshot) {
 		t.Fatal("unexpected reset token state")
 	}
 	testrows.WantRefreshTokens(t, snapshot.sessions, want.sessions...)
+	if t.Failed() {
+		t.FailNow()
+	}
 	if !slices.EqualFunc(snapshot.mail, want.mail, testrows.EqualOutboxRow) {
 		t.Fatal("unexpected outbox state")
 	}
