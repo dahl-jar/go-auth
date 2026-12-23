@@ -2,11 +2,13 @@ package sessiontests
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"testing"
 
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	"github.com/dahl-jar/go-auth/library/session"
 )
 
 func TestShouldLogSessionEvents(t *testing.T) {
@@ -36,4 +38,17 @@ func TestShouldRedactSessionRecords(t *testing.T) {
 			tc.want(t, &logs, tc.event)
 		})
 	}
+}
+
+func TestShouldOmitEmbeddedHash(t *testing.T) {
+	t.Parallel()
+	member := struct {
+		session.StoredUser
+		json.Marshaler
+	}{PasswordHash: userMarker}
+
+	encoded, err := json.Marshal(member)
+
+	testlogs.Must(t, err)
+	testlogs.WantNoSecrets(t, encoded, nil, userMarker)
 }

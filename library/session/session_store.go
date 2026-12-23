@@ -2,13 +2,15 @@ package session
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 )
 
 type StoredUser struct {
 	ID                int64
-	PasswordHash      string
+	PasswordHash      string `json:"-"`
 	EmailVerified     bool
 	CredentialVersion int
 }
@@ -53,6 +55,18 @@ var _ slog.LogValuer = StoredUser{}
 
 func (user StoredUser) LogValue() slog.Value {
 	return slog.StringValue(redacted)
+}
+
+var _ fmt.Formatter = StoredUser{}
+
+func (user StoredUser) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
+}
+
+var _ json.Marshaler = StoredUser{}
+
+func (user StoredUser) MarshalJSON() ([]byte, error) {
+	return json.Marshal(redacted)
 }
 
 var _ slog.LogValuer = NewRefreshToken{}
