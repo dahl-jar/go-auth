@@ -53,8 +53,7 @@ func (snapshot Snapshot) check(t *testing.T, want Snapshot) {
 	if !slices.EqualFunc(snapshot.links, want.links, testrows.EqualResetTokenRow) {
 		t.Fatal("unexpected reset token state")
 	}
-	testrows.WantRefreshTokens(t, snapshot.sessions, want.sessions...)
-	if t.Failed() {
+	if !testrows.WantRefreshTokens(t, snapshot.sessions, want.sessions...) {
 		t.FailNow()
 	}
 	if !slices.EqualFunc(snapshot.mail, want.mail, testrows.EqualOutboxRow) {

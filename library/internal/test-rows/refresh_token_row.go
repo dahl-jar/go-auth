@@ -45,18 +45,17 @@ func equalID(first, second *int64) bool {
 	return first == second || first != nil && second != nil && *first == *second
 }
 
-func WantRefreshTokens(t *testing.T, rows []RefreshTokenRow, want ...RefreshTokenRow) {
+func WantRefreshTokens(t *testing.T, rows []RefreshTokenRow, want ...RefreshTokenRow) bool {
 	t.Helper()
+	matches := len(rows) == len(want)
 	for position, row := range rows {
-		if position >= len(want) {
+		if position >= len(want) || !equalRefreshToken(row, want[position]) {
 			t.Errorf("unexpected token row %d at position %d", row.ID, position)
-			continue
-		}
-		if !equalRefreshToken(row, want[position]) {
-			t.Errorf("unexpected token row %d at position %d", row.ID, position)
+			matches = false
 		}
 	}
 	if len(rows) != len(want) {
 		t.Errorf("got %d token rows, want %d", len(rows), len(want))
 	}
+	return matches
 }
