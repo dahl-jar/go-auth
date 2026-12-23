@@ -114,6 +114,7 @@ func (transaction sessionTx) LockRefreshToken(ctx context.Context, tokenHash str
 	if err != nil {
 		return session.StoredRefreshToken{}, lookupError(err, session.ErrRefreshTokenNotFound)
 	}
+	token.ExpiresAt = token.ExpiresAt.UTC()
 	return token, nil
 }
 
