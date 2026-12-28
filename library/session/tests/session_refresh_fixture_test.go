@@ -1,6 +1,7 @@
 package sessiontests
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -138,4 +139,37 @@ func (fixture *sessionFixture) wantLoginPreserved(t *testing.T, original, fresh,
 	fixture.requireLiveAccess(t, fresh.AccessToken)
 	refreshed, err := fixture.service.Refresh(t.Context(), fresh.RefreshToken)
 	fixture.wantGrant(t, refreshed, err)
+}
+
+type refreshStore struct {
+	session.Store
+	activityError error
+	received      context.Context
+}
+
+func (store *refreshStore) InTransaction(ctx context.Context, work func(session.Tx) error) error {
+	store.received = ctx
+	return store.Store.InTransaction(ctx, func(transaction session.Tx) error {
+		if store.activityError != nil {
+			transaction = failedActivityCheck{Tx: transaction, failure: store.activityError}
+		}
+		return work(transaction)
+	})
+}
+
+type failedActivityCheck struct {
+	session.Tx
+	failure error
+}
+
+func (transaction failedActivityCheck) IsSessionActive(context.Context, int64, string, time.Time) (bool, error) {
+	return false, transaction.failure
+}
+
+func (fixture *sessionFixture) wrapStore(t *testing.T) *refreshStore {
+	t.Helper()
+	store := &refreshStore{Store: fixture.config.Store}
+	fixture.config.Store = store
+	fixture.build(t)
+	return store
 }
