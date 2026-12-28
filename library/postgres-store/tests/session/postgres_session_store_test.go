@@ -94,7 +94,7 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 	token := fixture.seed(t, fixture.userID)
 	var ownerProbe, tokenProbe error
 	var ownerID, lockedID int64
-	var expiry time.Time
+	var expiry, sessionExpiry time.Time
 	var version int
 	var deleted bool
 
@@ -111,12 +111,13 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 		row, err := transaction.LockRefreshToken(ctx, token.TokenHash)
 		lockedID = row.ID
 		expiry = row.ExpiresAt
+		sessionExpiry = row.SessionExpiresAt
 		tokenProbe = testlocks.Probe(ctx, fixture.pool, mocks.ProbeToken, token.ID)
 		return err
 	})
 
 	testlogs.Must(t, err)
-	if !postgresstoretest.UTC(expiry, token.ExpiresAt) {
+	if !postgresstoretest.UTC(expiry, token.ExpiresAt) || !postgresstoretest.UTC(sessionExpiry, token.ExpiresAt) {
 		t.Error("expected seeded expiry in UTC")
 	}
 	if deleted || ownerID != fixture.userID || version != mocks.Version || !testlocks.HasCode(ownerProbe, mocks.LockUnavailable) {
@@ -133,7 +134,7 @@ func TestShouldReportDuplicateHash(t *testing.T) {
 	token := fixture.seed(t, fixture.userID)
 
 	err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-		_, err := transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID})
+		_, err := transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID, SessionExpiresAt: token.ExpiresAt})
 		return err
 	})
 
@@ -251,7 +252,7 @@ func TestShouldRotateOnce(t *testing.T) {
 					result.replacedBy = token.ReplacedBy
 					return nil
 				}
-				successor := session.NewRefreshToken{UserID: owner, TokenHash: tokenHash, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID}
+				successor := session.NewRefreshToken{UserID: owner, TokenHash: tokenHash, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID, SessionExpiresAt: token.SessionExpiresAt}
 				result.insertedID, err = transaction.InsertRefreshToken(ctx, successor)
 				if err != nil {
 					return err

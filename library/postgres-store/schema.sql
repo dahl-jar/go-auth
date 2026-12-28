@@ -26,6 +26,9 @@ CREATE TABLE refresh_token (
     replaced_by BIGINT REFERENCES refresh_token(refresh_token_id) ON DELETE NO ACTION,
     persistent BOOLEAN NOT NULL,
     session_id UUID NOT NULL,
+    session_expires_at TIMESTAMPTZ,
+    CONSTRAINT chk_refresh_token_session_expiry
+        CHECK (expires_at <= session_expires_at),
     CONSTRAINT chk_refresh_token_expires_after_issued
         CHECK (expires_at > issued_at)
 );

@@ -150,7 +150,7 @@ func (service *Service) finishRefresh(ctx context.Context, transaction Tx, state
 		}, state.credentialVersion, state.token.SessionID)
 		return refreshResult{grant: grant, reused: true}, err
 	}
-	newToken := NewRefreshToken{UserID: state.userID, IssuedAt: state.now, ExpiresAt: state.token.ExpiresAt, Persistent: state.token.Persistent, SessionID: state.token.SessionID}
+	newToken := NewRefreshToken{UserID: state.userID, IssuedAt: state.now, SessionExpiresAt: state.token.SessionExpiresAt, Persistent: state.token.Persistent, SessionID: state.token.SessionID}
 	successor := service.tokens.Derive(rotationPurpose, state.refreshToken)
 	grant, replacementID, err := service.grant(ctx, transaction, newToken, state.credentialVersion, successor)
 	if err != nil {

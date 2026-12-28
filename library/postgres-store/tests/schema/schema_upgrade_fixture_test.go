@@ -1,9 +1,11 @@
 package schematests
 
 import (
+	"slices"
 	"testing"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
@@ -14,6 +16,7 @@ import (
 
 const (
 	sessionUpgrade      = "0005_session_id.sql"
+	expiryUpgrade       = "0006_session_expiry.sql"
 	registrationUpgrade = "0002_registration.sql"
 	upgradeRuns         = 2
 )
@@ -141,5 +144,16 @@ func wantSessionGroups(t *testing.T, rows []testrows.RefreshTokenRow) {
 		if rows[index].SessionID != want {
 			t.Errorf("wrong session for token %d", rows[index].ID)
 		}
+	}
+}
+
+func wantFixedEnds(t *testing.T, pool *pgxpool.Pool, tokenCount int) {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), mocks.ReadSessionEnds)
+	testlogs.Must(t, err)
+	matches, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	testlogs.Must(t, err)
+	if len(matches) != tokenCount || slices.Contains(matches, false) {
+		t.Errorf("fixed ends match = %v, want %d matches", matches, tokenCount)
 	}
 }

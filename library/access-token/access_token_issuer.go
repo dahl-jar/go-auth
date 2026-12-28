@@ -75,6 +75,10 @@ func NewIssuer(config Config) (*Issuer, error) {
 	return &Issuer{config: config, parser: parser}, nil
 }
 
+func (issuer *Issuer) Lifetime() time.Duration {
+	return issuer.config.Lifetime
+}
+
 func (issuer *Issuer) Issue(userID int64, credentialVersion int, sessionID string) (string, error) {
 	if !validSessionID(sessionID) {
 		return "", fmt.Errorf("%w: %s", ErrInvalid, badSessionID)

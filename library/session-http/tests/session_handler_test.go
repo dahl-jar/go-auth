@@ -28,14 +28,14 @@ func TestShouldIssueSessionCookies(t *testing.T) {
 	fixture.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
 }
 
-func TestShouldPreserveRememberedDeadline(t *testing.T) {
+func TestShouldRenewRememberedCookies(t *testing.T) {
 	fixture, userID, first, expires := rememberedSession(t)
 	fixture.clock.Advance(time.Minute)
 
 	rotated := fixture.post(t, refresh)
 	renewed := fixture.post(t, refresh)
 
-	fixture.wantRememberedRotations(t, userID, expires, first, rotated, renewed)
+	fixture.wantRememberedRotations(t, userID, expires.Add(time.Minute), first, rotated, renewed)
 }
 
 func customCookies() sessionhttp.Config {

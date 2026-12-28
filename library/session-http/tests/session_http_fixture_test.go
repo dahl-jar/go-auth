@@ -31,18 +31,17 @@ import (
 )
 
 const (
-	loginPath      = "/login"
-	signupPath     = "/signup"
-	refreshPath    = "/sessions/"
-	refresh        = refreshPath + "refresh"
-	logout         = refreshPath + "logout"
-	logoutAll      = refreshPath + "all"
-	protectedPath  = "/me"
-	firstPeer      = "192.0.2.1:443"
-	secondPeer     = "192.0.2.2:443"
-	sessionLife    = 24 * time.Hour
-	rememberedLife = 30 * sessionLife
-	userIDBase     = 10
+	loginPath     = "/login"
+	signupPath    = "/signup"
+	refreshPath   = "/sessions/"
+	refresh       = refreshPath + "refresh"
+	logout        = refreshPath + "logout"
+	logoutAll     = refreshPath + "all"
+	protectedPath = "/me"
+	firstPeer     = "192.0.2.1:443"
+	secondPeer    = "192.0.2.2:443"
+	idleLimit     = 7 * 24 * time.Hour
+	userIDBase    = 10
 )
 
 type sessionFixture struct {
@@ -444,7 +443,7 @@ func rememberedSession(t *testing.T) (*sessionFixture, int64, sessionTokens, tim
 	t.Helper()
 	fixture, userID, input := verifiedFixture(t)
 	input.Remember = true
-	expires := fixture.clock.Now().Add(rememberedLife)
+	expires := fixture.clock.Now().Add(idleLimit)
 	signedIn := login(t, fixture, fixture.client, input)
 	return fixture, userID, fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, expires), expires
 }

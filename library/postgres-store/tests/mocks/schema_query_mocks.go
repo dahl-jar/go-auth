@@ -10,3 +10,9 @@ var SeedOldSessions string
 
 //go:embed queries/schema/rotate_old_session.sql
 var RotateOldSession string
+
+//go:embed queries/schema/extend_session_end.sql
+var ExtendSessionEnd string
+
+//go:embed queries/schema/read_session_ends.sql
+var ReadSessionEnds string

@@ -17,7 +17,9 @@ import (
 
 const (
 	defaultSessionLifetime    = 24 * time.Hour
-	defaultRememberedLifetime = 30 * defaultSessionLifetime
+	maxLifetime               = 30 * 24 * time.Hour
+	defaultRememberedLifetime = maxLifetime
+	defaultIdleLimit          = 7 * 24 * time.Hour
 	minLifetime               = time.Second
 	userKey                   = "user_id"
 	reasonKey                 = "reason"
@@ -34,6 +36,7 @@ type Config struct {
 	TokenHashKey       []byte
 	RememberedLifetime time.Duration
 	SessionLifetime    time.Duration
+	IdleLimit          time.Duration
 	Now                func() time.Time
 	Logger             *slog.Logger
 }
@@ -85,14 +88,36 @@ func (config Config) validate() error {
 		return errors.New("session: missing access tokens")
 	case len(config.TokenHashKey) < opaquetoken.MinKeyBytes:
 		return fmt.Errorf("session: token hash key requires %d bytes or more", opaquetoken.MinKeyBytes)
+	}
+	if err := config.validateLifetimes(); err != nil {
+		return err
+	}
+	if config.AccessTokens.Lifetime() >= config.IdleLimit {
+		return errors.New("session: access token lifetime must be shorter than idle limit")
+	}
+	return nil
+}
+
+func (config Config) validateLifetimes() error {
+	switch {
 	case config.RememberedLifetime < 0:
 		return errors.New("session: negative remembered lifetime")
 	case config.RememberedLifetime < minLifetime:
 		return errors.New("session: remembered lifetime requires at least one second")
+	case config.RememberedLifetime > maxLifetime:
+		return errors.New("session: remembered lifetime exceeds 30 days")
 	case config.SessionLifetime < 0:
 		return errors.New("session: negative session lifetime")
 	case config.SessionLifetime < minLifetime:
 		return errors.New("session: session lifetime requires at least one second")
+	case config.SessionLifetime > maxLifetime:
+		return errors.New("session: session lifetime exceeds 30 days")
+	case config.IdleLimit < 0:
+		return errors.New("session: negative idle limit")
+	case config.IdleLimit < minLifetime:
+		return errors.New("session: idle limit requires at least one second")
+	case config.IdleLimit > maxLifetime:
+		return errors.New("session: idle limit exceeds 30 days")
 	}
 	return nil
 }
@@ -103,6 +128,9 @@ func NewService(config Config) (*Service, error) {
 	}
 	if config.RememberedLifetime == 0 {
 		config.RememberedLifetime = defaultRememberedLifetime
+	}
+	if config.IdleLimit == 0 {
+		config.IdleLimit = defaultIdleLimit
 	}
 	if err := config.validate(); err != nil {
 		return nil, err
@@ -138,8 +166,7 @@ func (service *Service) Login(ctx context.Context, input LoginInput) (Grant, err
 		if input.Remember {
 			lifetime = service.config.RememberedLifetime
 		}
-		expires := now.Add(lifetime).Truncate(time.Microsecond)
-		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember, SessionID: uuid.NewV4().String()}
+		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, SessionExpiresAt: now.Add(lifetime).Truncate(time.Microsecond), Persistent: input.Remember, SessionID: uuid.NewV4().String()}
 		grant, _, err = service.grant(ctx, transaction, newToken, user.CredentialVersion, opaquetoken.New())
 		return err
 	})
@@ -208,6 +235,10 @@ func (service *Service) confirm(ctx context.Context, transaction Tx, identifier 
 }
 
 func (service *Service) grant(ctx context.Context, transaction Tx, newToken NewRefreshToken, credentialVersion int, refreshToken string) (Grant, int64, error) {
+	newToken.ExpiresAt = newToken.IssuedAt.Add(service.config.IdleLimit).Truncate(time.Microsecond)
+	if newToken.SessionExpiresAt.Before(newToken.ExpiresAt) {
+		newToken.ExpiresAt = newToken.SessionExpiresAt
+	}
 	newToken.TokenHash = service.tokens.Digest(refreshToken)
 	tokenID, err := transaction.InsertRefreshToken(ctx, newToken)
 	if err != nil {

@@ -37,6 +37,19 @@ func TestShouldUpgradeSchema(t *testing.T) {
 
 		wantRotatedSession(t, testrows.ReadRefreshTokens(t, t.Context(), pool), previous)
 	})
+	t.Run("should preserve fixed ends across rollback", func(t *testing.T) {
+		pool, sessionIDs, previous := upgradedSessions(t, scripts, user)
+		expiry := postgresstoretest.ScriptText(t, expiryUpgrade)
+		ctx := t.Context()
+		postgresstoretest.Execute(t, ctx, pool, expiry)
+		postgresstoretest.Execute(t, ctx, pool, mocks.ExtendSessionEnd)
+		postgresstoretest.Execute(t, ctx, pool, mocks.RotateOldSession)
+		postgresstoretest.Execute(t, ctx, pool, sessionIDs)
+
+		postgresstoretest.Execute(t, ctx, pool, expiry)
+
+		wantFixedEnds(t, pool, len(previous)+1)
+	})
 	t.Run("should normalize existing addresses on repeated upgrades", func(t *testing.T) {
 		pool, want := baselinePool(t, scripts[0], user)
 		var err error

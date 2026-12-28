@@ -19,12 +19,12 @@ func beforeRotation(t *testing.T) (*sessionFixture, session.Grant) {
 	fixture := verifiedFixture(t)
 	fixture.clock.Advance(offset)
 	original := fixture.startSession(t, remember)
-	fixture.clock.Advance(time.Minute - offset)
+	fixture.clock.Set(original.RefreshExpiresAt.Add(-time.Microsecond))
 	fixture.exec(t, mocks.Bump, fixture.userID)
 	return fixture, original
 }
 
-func (fixture *sessionFixture) wantRotation(t *testing.T, original, rotated session.Grant, persistent bool) {
+func (fixture *sessionFixture) wantRotation(t *testing.T, original, rotated session.Grant, expires time.Time, persistent bool) {
 	t.Helper()
 	records := fixture.wantRows(t, 2)
 	prior, successor := records[0], records[1]
@@ -32,7 +32,7 @@ func (fixture *sessionFixture) wantRotation(t *testing.T, original, rotated sess
 		t.Errorf("deadline differences: login %v, refresh %v", original.RefreshExpiresAt.Sub(prior.ExpiresAt), rotated.RefreshExpiresAt.Sub(successor.ExpiresAt))
 	}
 	now := fixture.clock.Now()
-	if !prior.revokedAt(now) || !prior.pointsTo(successor) || !successor.active() || prior.TokenHash == successor.TokenHash || !successor.matches(t, rotated, now, original.RefreshExpiresAt, persistent, fixture.config.TokenHashKey) {
+	if !prior.revokedAt(now) || !prior.pointsTo(successor) || !successor.active() || prior.TokenHash == successor.TokenHash || !successor.matches(t, rotated, now, expires, persistent, fixture.config.TokenHashKey) {
 		t.Error("rotation lost deadline or link")
 	}
 }
