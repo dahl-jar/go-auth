@@ -2,6 +2,7 @@ package signuptests
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -224,6 +225,21 @@ func TestShouldRollBackRejectedMail(t *testing.T) {
 }
 
 func TestShouldReturnStoreErrors(t *testing.T) {
+	t.Run("should preserve failure after cancellation", func(t *testing.T) {
+		fixture := registrationtest.NewFixture(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		failure := errors.New("signup transaction failed")
+		store := &registrationtest.Store{BeforeTransaction: func(context.Context) error {
+			cancel()
+			return failure
+		}}
+		service := fixture.NewSignup(t, store)
+
+		err := service.Register(ctx, fixture.Input.Email)
+
+		testlogs.WantError(t, err, failure)
+	})
 	t.Run("should return the owner lookup error", func(t *testing.T) {
 		fixture := registrationtest.NewFixture(t)
 		fixture.Exec(t, registrationtest.RenameNotice)

@@ -201,6 +201,22 @@ func TestShouldSerializeRequests(t *testing.T) {
 	fixture.WantLink(t, tokenLifetime)
 }
 
+func TestShouldPreserveFailureAfterCancellation(t *testing.T) {
+	fixture := credentialstest.NewFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	failure := errors.New("reset transaction failed")
+	fixture.Pause(func(context.Context) error {
+		cancel()
+		return failure
+	}, nil, nil)
+	service := fixture.ResetService(t)
+
+	err := service.Request(ctx, credentialstest.OwnerEmail)
+
+	testlogs.WantError(t, err, failure)
+}
+
 func TestShouldInterruptPadding(t *testing.T) {
 	const observation = 10 * time.Millisecond
 	fixture := seeded(t)

@@ -2,6 +2,7 @@ package sessionhttptests
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,23 +135,11 @@ func (fixture *sessionFixture) wantJar(t *testing.T, path string, want map[strin
 }
 
 func cookieDefaults(config sessionhttp.Config) sessionhttp.Config {
-	if config.AccessCookieName == "" {
-		config.AccessCookieName = accessName
-	}
-	if config.RefreshCookieName == "" {
-		config.RefreshCookieName = refreshName
-	}
-	if config.RefreshPath == "" {
-		config.RefreshPath = refreshPath
-	}
-	if config.SameSite == 0 {
-		config.SameSite = http.SameSiteStrictMode
-	}
+	config.AccessCookieName = cmp.Or(config.AccessCookieName, accessName)
+	config.RefreshCookieName = cmp.Or(config.RefreshCookieName, refreshName)
+	config.RefreshPath = cmp.Or(config.RefreshPath, refreshPath)
+	config.SameSite = cmp.Or(config.SameSite, http.SameSiteStrictMode)
 	return config
-}
-
-func secureCookie(cookie *http.Cookie, mode http.SameSite) bool {
-	return cookie.Secure && cookie.HttpOnly && cookie.SameSite == mode && cookie.Domain == ""
 }
 
 func wantCookies(t *testing.T, got response, config sessionhttp.Config, expires time.Time) (access, refresh string) {
@@ -165,7 +154,7 @@ func wantCookies(t *testing.T, got response, config sessionhttp.Config, expires 
 		cookie, err := http.ParseSetCookie(line)
 		must(t, err)
 		path, ok := paths[cookie.Name]
-		if !ok || cookie.Path != path || !secureCookie(cookie, config.SameSite) {
+		if !ok || cookie.Path != path || !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != config.SameSite || cookie.Domain != "" {
 			t.Fatal("wrong cookie name, path or flags")
 		}
 		delete(paths, cookie.Name)
@@ -302,22 +291,34 @@ func (fixture *sessionFixture) wantRenewable(t *testing.T, token string, userID 
 
 func (fixture *sessionFixture) wantHiddenFailure(t *testing.T, got response, route string, match func(error) bool) {
 	t.Helper()
-	wantProblem(t, got, http.StatusInternalServerError, unexpected, nil)
+	wantUnexpected(t, got)
 	if fixture.calls.Load() != 0 {
 		t.Fatal("failed request reached protected code")
 	}
 	fixture.wantFailure(t, route, match)
-	if fixture.errorContext.Value(requestKey{}) != route {
+	fixture.wantCallbackContext(t, route)
+}
+
+func (fixture *sessionFixture) wantCallbackContext(t *testing.T, value any) {
+	t.Helper()
+	if err := fixture.errorContext.Err(); err != nil {
+		t.Fatalf("error callback inherited %v", err)
+	}
+	if fixture.errorContext.Value(requestKey{}) != value {
 		t.Fatal("error callback lost request value")
 	}
 }
 
-func (fixture *sessionFixture) wantCancelled(t *testing.T, got response) {
+func wantNoResponse(t *testing.T, got response) {
 	t.Helper()
-	if len(got.body) != 0 || len(got.header) != 0 || fixture.calls.Load() != 0 {
-		t.Fatal("cancelled request wrote a response or reached next")
+	if got.status != 0 || len(got.header) != 0 || len(got.body) != 0 {
+		t.Fatalf("disconnected request got a response with status %d", got.status)
 	}
-	fixture.wantQuiet(t)
+}
+
+func wantUnexpected(t *testing.T, got response) {
+	t.Helper()
+	wantProblem(t, got, http.StatusInternalServerError, unexpected, nil)
 }
 
 func (fixture *sessionFixture) wantReplayFailure(t *testing.T, writer cancelOnStatus, userID int64) {
@@ -325,12 +326,7 @@ func (fixture *sessionFixture) wantReplayFailure(t *testing.T, writer cancelOnSt
 	got := response{writer.Code, writer.Header(), writer.Body.Bytes()}
 	wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
 	fixture.wantFailure(t, "refresh", func(err error) bool { return errors.Is(err, session.ErrInvalidRefreshToken) && blockedRevocation(err) })
-	if fixture.errorContext.Value(requestKey{}) != userID {
-		t.Fatal("replay callback lost request value")
-	}
-	if fixture.errorContext.Err() != nil {
-		t.Fatal("replay callback inherited cancellation")
-	}
+	fixture.wantCallbackContext(t, userID)
 }
 
 func (fixture *sessionFixture) wantTransactions(t *testing.T, want int64) {

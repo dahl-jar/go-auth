@@ -3,7 +3,7 @@ package ratelimittests
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +12,7 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
 	"github.com/dahl-jar/go-auth/library/rate-limit/tests/mocks"
 )
@@ -118,6 +119,35 @@ func TestShouldRedactConfig(t *testing.T) {
 	testlogs.WantNoSecrets(t, logs.Bytes(), nil, mocks.PeerRange, mocks.HopRange)
 }
 
+func TestShouldReportStoreFailures(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		failure error
+		end     func(context.Context) context.Context
+	}{
+		{"should report failure after disconnect", fmt.Errorf("take: %w", context.DeadlineExceeded), postgresstoretest.Canceled},
+		{"should report expired request", context.DeadlineExceeded, postgresstoretest.Expired},
+		{"should report cancelled work after deadline", context.Canceled, postgresstoretest.Expired},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newLimitFixture(t)
+			fixture.store.Failure = row.failure
+			var reports storeReports
+			config := fixture.config()
+			config.OnError = reports.record
+			handler := requireService(t, config).Limit(ratelimit.ActionLogin)(http.HandlerFunc(fixture.next))
+			ctx := row.end(context.WithValue(t.Context(), requestKey{}, mocks.Client))
+			writer := httptest.NewRecorder()
+
+			handler.ServeHTTP(writer, limitRequest(ctx, mocks.Client))
+
+			fixture.wantBlocked(t, writer, http.StatusInternalServerError, "")
+			wantReport(t, fixture.logs.Bytes(), slog.LevelError.String(), failureMessage, mocks.Client)
+			reports.wantFailure(t, row.failure)
+		})
+	}
+}
+
 func TestShouldStopBlockedRequests(t *testing.T) {
 	for _, row := range []struct {
 		name                                                string
@@ -135,9 +165,9 @@ func TestShouldStopBlockedRequests(t *testing.T) {
 			fixture.store.ZeroWait = row.zeroWait
 			config := fixture.config()
 			config.Limits = map[ratelimit.Action]ratelimit.Limit{ratelimit.ActionLogin: loginOverride()}
-			var reports []error
+			var reports storeReports
 			if row.callback {
-				config.OnError = func(_ context.Context, err error) { reports = append(reports, err) }
+				config.OnError = reports.record
 			}
 			if row.closed {
 				testlogs.SetDefaultLogger(t, config.Logger)
@@ -164,17 +194,12 @@ func TestShouldStopBlockedRequests(t *testing.T) {
 
 			handler.ServeHTTP(writer, limitRequest(ctx, mocks.Client))
 
-			if fixture.calls != 0 {
-				t.Fatalf("blocked request reached next %d times", fixture.calls)
-			}
-			wantProblem(t, writer, row.status, row.wait)
+			fixture.wantBlocked(t, writer, row.status, row.wait)
 			wantReport(t, fixture.logs.Bytes(), row.level, row.message, forbidden...)
 			if row.wantCallback {
-				if len(reports) != 1 || !errors.Is(reports[0], cause) {
-					t.Fatal("expected one closed pool callback")
-				}
-			} else if len(reports) != 0 {
-				t.Fatalf("got %d unexpected callbacks", len(reports))
+				reports.wantCause(t, cause)
+			} else if len(reports.causes) != 0 {
+				t.Fatalf("got %d unexpected callbacks", len(reports.causes))
 			}
 		})
 	}

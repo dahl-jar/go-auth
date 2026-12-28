@@ -15,12 +15,16 @@ type ObservedStore struct {
 	TakenAt, DeletedAt time.Time
 	Batch              int
 	ZeroWait           bool
+	Failure            error
 }
 
 var _ ratelimit.Store = (*ObservedStore)(nil)
 
 func (store *ObservedStore) Take(ctx context.Context, key string, limit ratelimit.Limit, now time.Time) (ratelimit.Decision, error) {
 	store.Key, store.Limit, store.TakenAt = key, limit, now
+	if store.Failure != nil {
+		return ratelimit.Decision{}, store.Failure
+	}
 	decision, err := store.Store.Take(ctx, key, limit, now)
 	if err == nil && !decision.Allowed && store.ZeroWait {
 		decision.RetryAfter = 0

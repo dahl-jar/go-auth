@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -161,6 +162,7 @@ func sendRequest(t *testing.T, client *http.Client, request *http.Request) respo
 
 func serveRequest(handler http.Handler, request *http.Request) response {
 	writer := httptest.NewRecorder()
+	writer.Code = 0
 	handler.ServeHTTP(writer, request)
 	return response{writer.Code, writer.Header().Clone(), writer.Body.Bytes()}
 }
@@ -239,10 +241,14 @@ func (fixture *sessionFixture) seedOther(t *testing.T) (int64, session.LoginInpu
 type countingStore struct {
 	session.Store
 	transactions atomic.Int64
+	failure      error
 }
 
 func (store *countingStore) InTransaction(ctx context.Context, work func(session.Tx) error) error {
 	store.transactions.Add(1)
+	if store.failure != nil {
+		return store.failure
+	}
 	return store.Store.InTransaction(ctx, work)
 }
 
@@ -258,12 +264,6 @@ func (parent parentContext) Value(key any) any {
 		return parent.value
 	}
 	return parent.Context.Value(key)
-}
-
-type failingBody struct{}
-
-func (*failingBody) Read([]byte) (int, error) {
-	return 0, io.ErrUnexpectedEOF
 }
 
 func (fixture *sessionFixture) attemptLogin(t *testing.T, input session.LoginInput) response {
@@ -306,7 +306,7 @@ type requestKey struct{}
 func (fixture *sessionFixture) failingLogin(t *testing.T) *http.Request {
 	t.Helper()
 	request := newRequest(t, fixture, http.MethodPost, loginPath, "")
-	request.Body = io.NopCloser(new(failingBody))
+	request.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
 	return request
 }
 

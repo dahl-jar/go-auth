@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
@@ -112,11 +114,12 @@ func TestShouldRequireAccessForLogoutEverywhere(t *testing.T) {
 }
 
 func TestShouldHideSessionFailures(t *testing.T) {
-	t.Run("should hide login read failure", func(t *testing.T) {
+	t.Run("should hide login read failure after deadline", func(t *testing.T) {
 		fixture := newFixture(t, sessionhttp.Config{})
 		loginRequest := fixture.withRoute(fixture.failingLogin(t), "login")
+		ctx := postgresstoretest.Expired(loginRequest.Context())
 
-		failed := serveRequest(fixture.handlers.Login(), loginRequest)
+		failed := serveRequest(fixture.handlers.Login(), loginRequest.WithContext(ctx))
 
 		fixture.wantHiddenFailure(t, failed, "login", func(err error) bool { return errors.Is(err, io.ErrUnexpectedEOF) })
 	})
@@ -149,21 +152,49 @@ func TestShouldHideSessionFailures(t *testing.T) {
 
 		failed := serveRequest(handlers.Login(), loginRequest)
 
-		wantProblem(t, failed, http.StatusInternalServerError, unexpected, nil)
+		wantUnexpected(t, failed)
 		fixture.wantLog(t, "ERROR", "request failed", "route", "login")
 	})
 }
 
-func TestShouldIgnoreCancelledFailures(t *testing.T) {
+func TestShouldReportEndedRequests(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		failure error
+		end     func(context.Context) context.Context
+		want    func(*testing.T, response)
+	}{
+		{"should report failure after disconnect", fmt.Errorf("commit: %w", context.DeadlineExceeded), postgresstoretest.Canceled, wantNoResponse},
+		{"should answer after deadline", context.DeadlineExceeded, postgresstoretest.Expired, wantUnexpected},
+		{"should report cancelled work after deadline", context.Canceled, postgresstoretest.Expired, wantUnexpected},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fixture := newFixture(t, sessionhttp.Config{})
+			fixture.store.failure = row.failure
+			request := fixture.withRoute(fixture.logoutRequest(t, rand.Text()), "logout")
+			ctx := row.end(request.Context())
+
+			result := serveRequest(fixture.handlers.Logout(), request.WithContext(ctx))
+
+			row.want(t, result)
+			fixture.wantFailure(t, "logout", func(err error) bool { return errors.Is(err, row.failure) })
+			fixture.wantCallbackContext(t, "logout")
+		})
+	}
+}
+
+func TestShouldIgnoreDisconnects(t *testing.T) {
 	fixture := newFixture(t, sessionhttp.Config{})
-	request := fixture.failingLogin(t)
-	ctx, cancel := context.WithCancel(request.Context())
-	cancel()
-	fixture.resetReports()
+	fixture.store.failure = fmt.Errorf("logout: %w", context.Canceled)
+	for name, request := range map[string]*http.Request{"login": fixture.failingLogin(t), "logout": fixture.logoutRequest(t, rand.Text())} {
+		t.Run("should ignore cancelled "+name, func(t *testing.T) {
+			cancelled := serveRequest(fixture.routes, request.WithContext(postgresstoretest.Canceled(request.Context())))
 
-	cancelled := serveRequest(fixture.routes, request.WithContext(ctx))
-
-	fixture.wantCancelled(t, cancelled)
+			wantNoResponse(t, cancelled)
+			fixture.wantQuiet(t)
+		})
+	}
+	fixture.wantTransactions(t, 1)
 }
 
 func TestShouldReportFailedReplayRevocation(t *testing.T) {

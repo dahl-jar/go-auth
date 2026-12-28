@@ -2,6 +2,7 @@ package sessionhttp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -50,7 +51,9 @@ func (handlers *Handlers) readLogin(writer http.ResponseWriter, request *http.Re
 		return session.LoginInput{}, false
 	}
 	if err != nil {
-		handlers.fail(writer, request, loginRoute, err)
+		if request.Context().Err() != context.Canceled {
+			handlers.fail(writer, request, loginRoute, err)
+		}
 		return session.LoginInput{}, false
 	}
 	input, ok := decodeLogin(body)

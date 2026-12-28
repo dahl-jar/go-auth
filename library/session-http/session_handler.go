@@ -54,7 +54,7 @@ func (handlers *Handlers) Refresh() http.Handler {
 		if errors.Is(err, session.ErrInvalidRefreshToken) {
 			handlers.rejectRefresh(writer)
 			if hasRevocationFailure(err) {
-				handlers.reportAlways(request, refreshRoute, err)
+				handlers.report(request, refreshRoute, err)
 			}
 			return
 		}
