@@ -2,6 +2,8 @@ package opaquetokentests
 
 import (
 	"bytes"
+	"encoding/binary"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -124,4 +126,28 @@ func TestShouldOmitSealKeysFromLogs(t *testing.T) {
 	logger.Info(message, "sealer", sealer)
 
 	wantPrivateLog(t, output.Bytes(), message, keys)
+}
+
+func markedSealer(t *testing.T) (sealer *opaquetoken.Sealer, keyWord string) {
+	t.Helper()
+	key := bytes.Repeat([]byte("A"), opaquetoken.SealKeyBytes)
+	return testsetup.NewTokenSealer(t, key), fmt.Sprint(binary.NativeEndian.Uint32(key))
+}
+
+func TestShouldRedactNestedSealer(t *testing.T) {
+	t.Parallel()
+	sealer, keyWord := markedSealer(t)
+
+	logs := testlogs.LogNested(t, *sealer)
+
+	testlogs.WantNestedRedacted(t, logs, []string{keyWord})
+}
+
+func TestShouldHidePrivateSealKey(t *testing.T) {
+	t.Parallel()
+	sealer, keyWord := markedSealer(t)
+
+	printed := testlogs.PrintPrivate(*sealer)
+
+	testlogs.WantNoSecrets(t, printed, nil, keyWord)
 }
