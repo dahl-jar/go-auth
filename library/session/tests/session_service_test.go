@@ -21,6 +21,10 @@ func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 		name   string
 		change func(*session.Config)
 	}{
+		{"should accept thirty days", func(config *session.Config) {
+			config.SessionLifetime, config.RememberedLifetime, config.IdleLimit = month, month, month
+		}},
+		{"should accept an idle limit above the access lifetime", func(config *session.Config) { config.IdleLimit = time.Hour + time.Nanosecond }},
 		{"should accept a one second remembered lifetime", func(config *session.Config) { config.RememberedLifetime = time.Second }},
 		{"should accept a one second session lifetime", func(config *session.Config) { config.SessionLifetime = time.Second }},
 	} {
@@ -39,6 +43,13 @@ func TestShouldRejectInvalidSessionConfig(t *testing.T) {
 		change func(*session.Config)
 		want   string
 	}{
+		{"should reject excessive remembered lifetime", func(config *session.Config) { config.RememberedLifetime = month + time.Nanosecond }, "session: remembered lifetime exceeds 30 days"},
+		{"should reject excessive session lifetime", func(config *session.Config) { config.SessionLifetime = month + time.Nanosecond }, "session: session lifetime exceeds 30 days"},
+		{"should reject negative idle limit", func(config *session.Config) { config.IdleLimit = -time.Second }, "session: negative idle limit"},
+		{"should reject short idle limit", func(config *session.Config) { config.IdleLimit = tooBrief }, "session: idle limit requires at least one second"},
+		{"should reject excessive idle limit", func(config *session.Config) { config.IdleLimit = month + time.Nanosecond }, "session: idle limit exceeds 30 days"},
+		{"should reject equal access lifetime", func(config *session.Config) { config.IdleLimit = time.Hour }, "session: access token lifetime must be shorter than idle limit"},
+		{"should reject longer access lifetime", func(config *session.Config) { config.IdleLimit = time.Second }, "session: access token lifetime must be shorter than idle limit"},
 		{"should require store", func(config *session.Config) { config.Store = nil }, "session: missing session store"},
 		{"should require hasher", func(config *session.Config) { config.Passwords = nil }, "session: missing password hasher"},
 		{"should require issuer", func(config *session.Config) { config.AccessTokens = nil }, "session: missing access tokens"},
@@ -83,7 +94,7 @@ func TestShouldIssueVerifiedSessions(t *testing.T) {
 		persistent                      bool
 		sessionLife, rememberLife, want time.Duration
 	}{
-		{"should default remembered", remember, 0, 0, month},
+		{"should default remembered", remember, 0, 0, week},
 		{"should override ordinary", ordinary, short, long, short},
 		{"should override remembered", remember, short, long, long},
 	} {

@@ -15,22 +15,24 @@ type StoredUser struct {
 }
 
 type StoredRefreshToken struct {
-	ID         int64
-	UserID     int64
-	ExpiresAt  time.Time
-	RevokedAt  *time.Time
-	ReplacedBy *int64
-	Persistent bool
-	SessionID  string
+	ID               int64
+	UserID           int64
+	ExpiresAt        time.Time
+	RevokedAt        *time.Time
+	ReplacedBy       *int64
+	Persistent       bool
+	SessionID        string
+	SessionExpiresAt time.Time
 }
 
 type NewRefreshToken struct {
-	UserID     int64
-	TokenHash  string
-	IssuedAt   time.Time
-	ExpiresAt  time.Time
-	Persistent bool
-	SessionID  string
+	UserID           int64
+	TokenHash        string
+	IssuedAt         time.Time
+	ExpiresAt        time.Time
+	Persistent       bool
+	SessionID        string
+	SessionExpiresAt time.Time
 }
 
 type Store interface {

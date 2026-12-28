@@ -113,11 +113,12 @@ func (transaction sessionTx) LockUserByRefreshTokenHash(ctx context.Context, tok
 
 func (transaction sessionTx) LockRefreshToken(ctx context.Context, tokenHash string) (session.StoredRefreshToken, error) {
 	var token session.StoredRefreshToken
-	err := transaction.tx.QueryRow(ctx, lockRefreshToken, tokenHash).Scan(&token.ID, &token.UserID, &token.ExpiresAt, &token.RevokedAt, &token.ReplacedBy, &token.Persistent, &token.SessionID)
+	err := transaction.tx.QueryRow(ctx, lockRefreshToken, tokenHash).Scan(&token.ID, &token.UserID, &token.ExpiresAt, &token.RevokedAt, &token.ReplacedBy, &token.Persistent, &token.SessionID, &token.SessionExpiresAt)
 	if err != nil {
 		return session.StoredRefreshToken{}, lookupError(err, session.ErrRefreshTokenNotFound)
 	}
 	token.ExpiresAt = token.ExpiresAt.UTC()
+	token.SessionExpiresAt = token.SessionExpiresAt.UTC()
 	return token, nil
 }
 
@@ -129,7 +130,7 @@ func (transaction sessionTx) IsSessionActive(ctx context.Context, userID int64, 
 
 func (transaction sessionTx) InsertRefreshToken(ctx context.Context, token session.NewRefreshToken) (int64, error) {
 	var tokenID int64
-	err := transaction.tx.QueryRow(ctx, insertRefreshToken, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent, token.SessionID).Scan(&tokenID)
+	err := transaction.tx.QueryRow(ctx, insertRefreshToken, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent, token.SessionID, token.SessionExpiresAt).Scan(&tokenID)
 	if err != nil {
 		return 0, err
 	}

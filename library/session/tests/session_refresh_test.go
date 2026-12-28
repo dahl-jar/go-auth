@@ -16,7 +16,41 @@ import (
 
 const replayDelay = 11 * time.Second
 
-func TestShouldPreserveRefreshDeadline(t *testing.T) {
+func TestShouldRespectIdleLimit(t *testing.T) {
+	const idleLimit = 3 * day
+	fixture := verifiedFixture(t)
+	fixture.config.IdleLimit = idleLimit
+	fixture.build(t)
+	original := fixture.startSession(t, remember)
+	fixture.clock.Advance(idleLimit)
+
+	grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+
+	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+	if end := fixture.clock.Now(); !original.RefreshExpiresAt.Equal(end) {
+		t.Errorf("idle deadline %v, want %v", original.RefreshExpiresAt, end)
+	}
+}
+
+func TestShouldKeepFixedSessionEnd(t *testing.T) {
+	fixture := verifiedFixture(t)
+	end := fixture.clock.Now().Add(month)
+	latest := fixture.startSession(t, remember)
+	for range month/day - 1 {
+		fixture.clock.Advance(day)
+		latest = fixture.rotateSession(t, latest)
+	}
+	fixture.clock.Set(end)
+
+	grant, err := fixture.service.Refresh(t.Context(), latest.RefreshToken)
+
+	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+	if !latest.RefreshExpiresAt.Equal(end) {
+		t.Errorf("last deadline %v, want %v", latest.RefreshExpiresAt, end)
+	}
+}
+
+func TestShouldRenewIdleLimit(t *testing.T) {
 	fixture, original := beforeRotation(t)
 	fixture.logs.Reset()
 
@@ -24,7 +58,7 @@ func TestShouldPreserveRefreshDeadline(t *testing.T) {
 
 	testlogs.Must(t, err)
 	fixture.wantClaims(t, rotated, fixture.user.CredentialVersion+1)
-	fixture.wantRotation(t, original, rotated, remember)
+	fixture.wantRotation(t, original, rotated, fixture.clock.Now().Add(week), remember)
 	fixture.wantEvent(t, "INFO", "rotated refresh token", "", fixture.userID, fixture.secrets(t, original, rotated)...)
 }
 
@@ -113,9 +147,10 @@ func TestShouldRollbackFailedRotation(t *testing.T) {
 func TestShouldContainRefreshReplay(t *testing.T) {
 	t.Run("should preserve new login at expiry", func(t *testing.T) {
 		fixture := verifiedFixture(t)
-		original := fixture.startSession(t, ordinary)
+		original := fixture.startSession(t, remember)
+		fixture.clock.Advance(day)
 		fixture.rotateSession(t, original)
-		fixture.clock.Set(original.RefreshExpiresAt)
+		fixture.clock.Advance(week)
 		fresh := fixture.freshLogin(t)
 
 		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
@@ -217,7 +252,7 @@ func TestShouldShareOneRotation(t *testing.T) {
 	if rotated.RefreshToken != reused.RefreshToken {
 		t.Error("overlapping refreshes returned different tokens")
 	}
-	fixture.wantRotation(t, original, rotated, ordinary)
+	fixture.wantRotation(t, original, rotated, original.RefreshExpiresAt, ordinary)
 }
 
 func TestShouldReturnTheLatestRefreshToken(t *testing.T) {
@@ -228,7 +263,7 @@ func TestShouldReturnTheLatestRefreshToken(t *testing.T) {
 		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
 		testlogs.Must(t, err)
-		if grant.RefreshToken != latest.RefreshToken || !grant.RefreshExpiresAt.Equal(original.RefreshExpiresAt) || !grant.Persistent {
+		if grant.RefreshToken != latest.RefreshToken || !grant.RefreshExpiresAt.Equal(latest.RefreshExpiresAt) || !latest.RefreshExpiresAt.Equal(original.RefreshExpiresAt.Add(time.Second)) || !grant.Persistent {
 			t.Error("did not preserve current session")
 		}
 		fixture.wantClaims(t, grant, fixture.user.CredentialVersion+1)

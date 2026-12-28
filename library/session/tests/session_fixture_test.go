@@ -24,6 +24,7 @@ import (
 
 const (
 	day      = 24 * time.Hour
+	week     = 7 * day
 	month    = 30 * day
 	ordinary = false
 	remember = true
@@ -277,7 +278,8 @@ func (fixture *sessionFixture) wantSession(t *testing.T, grant session.Grant, li
 	fixture.wantClaims(t, grant, fixture.user.CredentialVersion)
 	record := fixture.wantRows(t, 1)[0]
 	now := fixture.clock.Now()
-	if !record.active() || !record.matches(t, grant, now, now.Add(lifetime), fixture.input.Remember, fixture.config.TokenHashKey) {
+	issued, expires := now.Truncate(time.Microsecond), now.Add(lifetime).Truncate(time.Microsecond)
+	if !record.active() || !record.matches(t, grant, issued, expires, fixture.input.Remember, fixture.config.TokenHashKey) {
 		t.Error("incorrect session fields")
 	}
 }
@@ -341,6 +343,7 @@ func (fixture *sessionFixture) seedUnverifiedUser(t *testing.T) string {
 func sessionLifetimeFixture(t *testing.T, sessionLifetime, rememberedLifetime time.Duration, persistent bool) *sessionFixture {
 	t.Helper()
 	fixture := verifiedFixture(t)
+	fixture.clock.Advance(time.Microsecond - time.Nanosecond)
 	fixture.config.SessionLifetime = sessionLifetime
 	fixture.config.RememberedLifetime = rememberedLifetime
 	fixture.input.Remember = persistent

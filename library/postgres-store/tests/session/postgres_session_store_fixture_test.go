@@ -48,7 +48,7 @@ func newSessionFixture(t *testing.T) sessionFixture {
 }
 
 func tokenFor(userID int64) session.NewRefreshToken {
-	return session.NewRefreshToken{UserID: userID, TokenHash: rand.Text(), IssuedAt: issued, ExpiresAt: issued.Add(time.Hour), SessionID: uuid.NewV4().String()}
+	return session.NewRefreshToken{UserID: userID, TokenHash: rand.Text(), IssuedAt: issued, ExpiresAt: issued.Add(time.Hour), SessionExpiresAt: issued.Add(time.Hour), SessionID: uuid.NewV4().String()}
 }
 
 func (fixture sessionFixture) seed(t *testing.T, userID int64) testrows.RefreshTokenRow {
@@ -225,7 +225,7 @@ func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, suc
 		if err != nil {
 			return err
 		}
-		insertedID, err = transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: owner, TokenHash: successor, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID})
+		insertedID, err = transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: owner, TokenHash: successor, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID, SessionExpiresAt: token.SessionExpiresAt})
 		if err != nil {
 			return err
 		}
