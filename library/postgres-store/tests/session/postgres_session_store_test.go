@@ -10,10 +10,40 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 	"github.com/dahl-jar/go-auth/library/session"
 )
+
+func TestShouldRejectUninitializedSessionStore(t *testing.T) {
+	for name, store := range map[string]*postgresstore.SessionStore{"nil store": nil, "nil pool": postgresstore.New(nil)} {
+		t.Run("should reject work for "+name, func(t *testing.T) {
+			ctx := postgresstoretest.Canceled(t.Context())
+			var callbackCalls int
+
+			user, lookupError := store.UserByIdentifier(ctx, "reader", "")
+			transactionError := store.InTransaction(ctx, func(session.Tx) error {
+				callbackCalls++
+				return nil
+			})
+			version, active, accessError := store.AccessState(ctx, 1, "session", revocationTime)
+
+			postgresstoretest.WantUninitialized(t, lookupError)
+			postgresstoretest.WantUninitialized(t, transactionError)
+			postgresstoretest.WantUninitialized(t, accessError)
+			if user != (session.StoredUser{}) {
+				t.Error("unexpected user")
+			}
+			if callbackCalls != 0 {
+				t.Errorf("callback calls = %d, want 0", callbackCalls)
+			}
+			if version != 0 || active {
+				t.Errorf("access state = (%d, %t), want (0, false)", version, active)
+			}
+		})
+	}
+}
 
 func TestShouldIgnoreAnotherOwnersSession(t *testing.T) {
 	fixture := newSessionFixture(t)

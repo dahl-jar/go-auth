@@ -9,6 +9,8 @@ JSON encoding and decoding leave out the secret fields of the library's record t
 1. `signups.Register(ctx, email)` queues a verification link that works for 24 hours.
 2. `verifications.Verify(ctx, verification.VerifyInput{Token: token, Username: username, Password: password})` creates the verified account.
 
+Log an error from a signup or password reset request, also after the client disconnected, and keep it from the client, because it can reveal that an account exists.
+
 ## Sessions
 
 `session` issues an access token and a refresh token at login. A session ends 7 days after its last refresh, and by its fixed end: 24 hours after login, or 30 days when remembered. No refresh moves the fixed end, and an access request starts no new 7 days. `session.Config` has `IdleLimit` for the 7 days, `SessionLifetime`, and `RememberedLifetime`. Each accepts up to 30 days, and zero selects the default. `NewService` refuses an access token lifetime as long as `IdleLimit` or longer.
@@ -32,6 +34,8 @@ mux.Handle("/session/logout", handlers.Logout())
 mux.Handle("/logout-all", handlers.LogoutAll())
 mux.Handle("/me", handlers.RequireUser(http.HandlerFunc(currentUser)))
 ```
+
+`OnError` in `session-http` and `rate-limit` gets a context that keeps the request's values and has no cancellation or deadline, meaning database work in it needs its own time limit. Both packages also report an error after the client disconnected, unless the error is the cancelled request itself.
 
 ## Accounts
 

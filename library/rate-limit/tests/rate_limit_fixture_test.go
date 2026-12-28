@@ -113,6 +113,14 @@ func (fixture *limitFixture) wantRefill(t *testing.T, handler http.Handler, limi
 	}
 }
 
+func (fixture *limitFixture) wantBlocked(t *testing.T, writer *httptest.ResponseRecorder, status int, wait string) {
+	t.Helper()
+	if fixture.calls != 0 {
+		t.Fatalf("blocked request reached next %d times", fixture.calls)
+	}
+	wantProblem(t, writer, status, wait)
+}
+
 func wantProblem(t *testing.T, writer *httptest.ResponseRecorder, status int, wait string) {
 	t.Helper()
 	result := writer.Result()
@@ -150,4 +158,35 @@ func mountPanic(mount func()) (value any) {
 	defer func() { value = recover() }()
 	mount()
 	return nil
+}
+
+type requestKey struct{}
+
+type storeReports struct {
+	causes         []error
+	requestContext context.Context
+}
+
+func (reports *storeReports) record(ctx context.Context, err error) {
+	reports.causes = append(reports.causes, err)
+	reports.requestContext = ctx
+}
+
+func (reports *storeReports) wantCause(t *testing.T, cause error) {
+	t.Helper()
+	if len(reports.causes) != 1 {
+		t.Fatalf("got %d callbacks, want one", len(reports.causes))
+	}
+	testlogs.WantError(t, reports.causes[0], cause)
+}
+
+func (reports *storeReports) wantFailure(t *testing.T, failure error) {
+	t.Helper()
+	reports.wantCause(t, failure)
+	if err := reports.requestContext.Err(); err != nil {
+		t.Fatalf("store callback inherited %v", err)
+	}
+	if reports.requestContext.Value(requestKey{}) != mocks.Client {
+		t.Fatal("store callback lost request value")
+	}
 }

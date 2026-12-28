@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -55,9 +56,10 @@ func (service *Service) Limit(action Action) func(http.Handler) http.Handler {
 }
 
 func (service *Service) reportStoreFailure(ctx context.Context, action Action, err error) {
-	if ctx.Err() != nil {
+	if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
 		return
 	}
+	ctx = context.WithoutCancel(ctx)
 	service.config.Logger.ErrorContext(ctx, "rate limit store failed", actionAttribute, string(action))
 	if service.config.OnError != nil {
 		service.config.OnError(ctx, err)
