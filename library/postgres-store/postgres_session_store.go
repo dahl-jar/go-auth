@@ -25,40 +25,43 @@ type (
 	sessionTx    struct{ tx pgx.Tx }
 )
 
-//go:embed queries/session/read_credential_version.sql
-var readCredentialVersion string
+//go:embed queries/session/user/read_access_state.sql
+var readAccessState string
 
-//go:embed queries/session/read_user.sql
+//go:embed queries/session/user/read_user.sql
 var readUser string
 
-//go:embed queries/session/lock_user.sql
+//go:embed queries/session/user/lock_user.sql
 var lockUser string
 
-//go:embed queries/session/lock_owner.sql
+//go:embed queries/session/user/lock_owner.sql
 var lockOwner string
 
-//go:embed queries/session/lock_refresh_token.sql
+//go:embed queries/session/token/lock_refresh_token.sql
 var lockRefreshToken string
 
-//go:embed queries/session/insert_refresh_token.sql
+//go:embed queries/session/token/is_session_active.sql
+var isSessionActive string
+
+//go:embed queries/session/token/insert_refresh_token.sql
 var insertRefreshToken string
 
-//go:embed queries/session/mark_refresh_token_rotated.sql
+//go:embed queries/session/token/mark_refresh_token_rotated.sql
 var markRefreshTokenRotated string
 
-//go:embed queries/session/revoke_session_chain.sql
-var revokeSessionChain string
+//go:embed queries/session/token/revoke_session.sql
+var revokeSession string
 
-//go:embed queries/session/lock_user_by_id.sql
+//go:embed queries/session/user/lock_user_by_id.sql
 var lockUserByID string
 
-//go:embed queries/session/raise_credential_version.sql
+//go:embed queries/session/user/raise_credential_version.sql
 var raiseCredentialVersion string
 
-//go:embed queries/session/revoke_user_refresh_tokens.sql
+//go:embed queries/session/token/revoke_user_refresh_tokens.sql
 var revokeUserRefreshTokens string
 
-//go:embed queries/session/replace_password_hash.sql
+//go:embed queries/session/user/replace_password_hash.sql
 var replacePasswordHash string
 
 func New(pool *pgxpool.Pool) *SessionStore { return &SessionStore{pool: pool} }
@@ -75,12 +78,12 @@ func lookupError(err, missing error) error {
 	return err
 }
 
-func (store *SessionStore) CredentialVersion(ctx context.Context, userID int64) (int, error) {
-	var version int
-	if err := store.pool.QueryRow(ctx, readCredentialVersion, userID).Scan(&version); err != nil {
-		return 0, lookupError(err, session.ErrUserNotFound)
+func (store *SessionStore) AccessState(ctx context.Context, userID int64, sessionID string, now time.Time) (version int, active bool, err error) {
+	err = store.pool.QueryRow(ctx, readAccessState, userID, sessionID, now).Scan(&version, &active)
+	if err != nil {
+		return 0, false, lookupError(err, session.ErrUserNotFound)
 	}
-	return version, nil
+	return version, active, nil
 }
 
 func (transaction sessionTx) LockUserByIdentifier(ctx context.Context, username, email string) (session.StoredUser, error) {
@@ -110,7 +113,7 @@ func (transaction sessionTx) LockUserByRefreshTokenHash(ctx context.Context, tok
 
 func (transaction sessionTx) LockRefreshToken(ctx context.Context, tokenHash string) (session.StoredRefreshToken, error) {
 	var token session.StoredRefreshToken
-	err := transaction.tx.QueryRow(ctx, lockRefreshToken, tokenHash).Scan(&token.ID, &token.UserID, &token.ExpiresAt, &token.RevokedAt, &token.ReplacedBy, &token.Persistent)
+	err := transaction.tx.QueryRow(ctx, lockRefreshToken, tokenHash).Scan(&token.ID, &token.UserID, &token.ExpiresAt, &token.RevokedAt, &token.ReplacedBy, &token.Persistent, &token.SessionID)
 	if err != nil {
 		return session.StoredRefreshToken{}, lookupError(err, session.ErrRefreshTokenNotFound)
 	}
@@ -118,9 +121,15 @@ func (transaction sessionTx) LockRefreshToken(ctx context.Context, tokenHash str
 	return token, nil
 }
 
+func (transaction sessionTx) IsSessionActive(ctx context.Context, userID int64, sessionID string, now time.Time) (bool, error) {
+	var active bool
+	err := transaction.tx.QueryRow(ctx, isSessionActive, userID, sessionID, now).Scan(&active)
+	return active, err
+}
+
 func (transaction sessionTx) InsertRefreshToken(ctx context.Context, token session.NewRefreshToken) (int64, error) {
 	var tokenID int64
-	err := transaction.tx.QueryRow(ctx, insertRefreshToken, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent).Scan(&tokenID)
+	err := transaction.tx.QueryRow(ctx, insertRefreshToken, token.UserID, token.TokenHash, token.IssuedAt, token.ExpiresAt, token.Persistent, token.SessionID).Scan(&tokenID)
 	if err != nil {
 		return 0, err
 	}
@@ -140,7 +149,7 @@ func (transaction sessionTx) RevokeRefreshToken(ctx context.Context, tokenHash s
 	if err != nil {
 		return false, err
 	}
-	commandTag, err := transaction.tx.Exec(ctx, revokeSessionChain, tokenHash, revokedAt)
+	commandTag, err := transaction.tx.Exec(ctx, revokeSession, tokenHash, revokedAt)
 	if err != nil {
 		return false, err
 	}

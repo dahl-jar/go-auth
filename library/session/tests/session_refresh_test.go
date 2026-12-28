@@ -3,6 +3,7 @@ package sessiontests
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +13,8 @@ import (
 	"github.com/dahl-jar/go-auth/library/session"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
 )
+
+const replayDelay = 11 * time.Second
 
 func TestShouldPreserveRefreshDeadline(t *testing.T) {
 	fixture, original := beforeRotation(t)
@@ -108,25 +111,36 @@ func TestShouldRollbackFailedRotation(t *testing.T) {
 }
 
 func TestShouldContainRefreshReplay(t *testing.T) {
-	t.Run("should contain replay after expiry", func(t *testing.T) {
+	t.Run("should preserve new login at expiry", func(t *testing.T) {
 		fixture := verifiedFixture(t)
 		original := fixture.startSession(t, ordinary)
+		fixture.rotateSession(t, original)
+		fixture.clock.Set(original.RefreshExpiresAt)
+		fresh := fixture.freshLogin(t)
+
+		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+
+		fixture.wantLoginPreserved(t, original, fresh, grant, err)
+		if fixture.wantRows(t, 4)[1].RevokedAt != nil {
+			t.Error("expired successor was revoked")
+		}
+	})
+	t.Run("should end only the owner's sessions on active replay", func(t *testing.T) {
+		fixture, original, latest := rotationChain(t, 1)
 		fixture.startSession(t, remember)
 		other := fixture.other(t)
-		rotatedAt := fixture.clock.Advance(time.Minute)
-		fixture.rotateSession(t, original)
-		replayedAt := original.RefreshExpiresAt.Add(time.Second)
-		fixture.clock.Set(replayedAt)
+		replayedAt := fixture.clock.Advance(replayDelay)
 
 		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
 		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
 		records := fixture.wantRows(t, 4)
-		if !records[0].revokedAt(rotatedAt) || !records[0].pointsTo(records[3]) || !records[1].revokedAt(replayedAt) || !records[3].revokedAt(replayedAt) || !records[2].active() || records[2].UserID != other.UserID {
-			t.Error("replay containment crossed owner or missed session")
+		if !records[1].revokedAt(replayedAt) || !records[2].revokedAt(replayedAt) {
+			t.Error("latest or sibling session survived replay")
 		}
-		fixture.clock.Set(rotatedAt)
-		fixture.wantAccessIsolation(t, original, other)
+		fixture.wantAccessIsolation(t, latest, other)
+		refreshed, err := fixture.service.Refresh(t.Context(), other.RefreshToken)
+		wantOwner(t, refreshed.UserID, err, other.UserID)
 	})
 	t.Run("should revoke sessions for deleted owner", func(t *testing.T) {
 		fixture := verifiedFixture(t)
@@ -218,6 +232,7 @@ func TestShouldReturnTheLatestRefreshToken(t *testing.T) {
 			t.Error("did not preserve current session")
 		}
 		fixture.wantClaims(t, grant, fixture.user.CredentialVersion+1)
+		fixture.requireLiveAccess(t, grant.AccessToken)
 		fixture.wantRows(t, 3)
 		fixture.wantEvent(t, "INFO", "reused refresh token", "", fixture.userID, fixture.secrets(t, original, latest, grant)...)
 	})
@@ -270,19 +285,33 @@ func TestShouldRejectAnEndedSession(t *testing.T) {
 }
 
 func TestShouldContainReplayAfterAnUpgrade(t *testing.T) {
-	fixture := verifiedFixture(t)
-	original := fixture.startSession(t, ordinary)
-	successor := fixture.startSession(t, ordinary)
-	fixture.linkSessions(t)
-	fixture.logs.Reset()
+	t.Run("should revoke active random successor", func(t *testing.T) {
+		fixture := verifiedFixture(t)
+		original := fixture.startSession(t, ordinary)
+		successor := fixture.startSession(t, ordinary)
+		fixture.linkSessions(t)
+		fixture.logs.Reset()
 
-	grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
-	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
-	if !fixture.wantRows(t, 2)[1].revokedAt(fixture.clock.Now()) {
-		t.Error("random successor survived replay")
-	}
-	fixture.wantEvent(t, "WARN", refreshWarning, "token replay", fixture.userID, fixture.secrets(t, original, successor)...)
+		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+		if !fixture.wantRows(t, 2)[1].revokedAt(fixture.clock.Now()) {
+			t.Error("random successor survived replay")
+		}
+		fixture.wantEvent(t, "WARN", refreshWarning, "token replay", fixture.userID, fixture.secrets(t, original, successor)...)
+	})
+	t.Run("should preserve new login when random successor ended", func(t *testing.T) {
+		fixture := verifiedFixture(t)
+		original := fixture.startSession(t, ordinary)
+		successor := fixture.startSession(t, ordinary)
+		fixture.linkSessions(t)
+		testlogs.Must(t, fixture.service.Logout(t.Context(), successor.RefreshToken))
+		fresh := fixture.freshLogin(t)
+
+		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+
+		fixture.wantLoginPreserved(t, original, fresh, grant, err)
+	})
 }
 
 func TestShouldLimitReuseSteps(t *testing.T) {
@@ -304,4 +333,26 @@ func TestShouldLimitReuseSteps(t *testing.T) {
 			fixture.wantActiveToken(t, latest, test.rotations)
 		})
 	}
+}
+
+func TestShouldReportFailedActivityCheck(t *testing.T) {
+	fixture, original, latest := rotationChain(t, 1)
+	fixture.clock.Advance(replayDelay)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	config := fixture.config
+	config.Now = func() time.Time {
+		cancel()
+		return fixture.clock.Now()
+	}
+	service := testsetup.NewSessionService(t, config)
+
+	grant, err := service.Refresh(ctx, original.RefreshToken)
+
+	wantRefusal(t, grant, err, context.Canceled)
+	if errors.Is(err, session.ErrInvalidRefreshToken) {
+		t.Error("activity failure reported as invalid refresh")
+	}
+	fixture.wantSilent(t)
+	fixture.wantActiveToken(t, latest, 1)
 }

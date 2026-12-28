@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -75,7 +76,7 @@ func (fixture credentialFixture) sessions(t *testing.T) []testrows.RefreshTokenR
 	prior := now.Add(-time.Minute)
 	var records []testrows.RefreshTokenRow
 	for _, hash := range []string{activeSession, "second", expiredSession, boundarySession, revokedSession, "", foreignSession} {
-		token := session.NewRefreshToken{UserID: fixture.userID, TokenHash: hash, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}
+		token := session.NewRefreshToken{UserID: fixture.userID, TokenHash: hash, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour), SessionID: uuid.NewV4().String()}
 		switch hash {
 		case expiredSession:
 			token.ExpiresAt = prior
@@ -84,7 +85,7 @@ func (fixture credentialFixture) sessions(t *testing.T) []testrows.RefreshTokenR
 		case foreignSession:
 			token.UserID = fixture.otherID
 		}
-		record := testrows.RefreshTokenRow{ID: postgresstoretest.SeedToken(t, fixture.pool, token), UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
+		record := testrows.RefreshTokenRow{ID: postgresstoretest.SeedToken(t, fixture.pool, token), UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID}
 		if hash == revokedSession {
 			postgresstoretest.Execute(t, fixture.ctx, fixture.pool, mocks.RevokeRefreshToken, hash, prior)
 			record.RevokedAt = &prior

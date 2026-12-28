@@ -23,6 +23,7 @@ type RefreshTokenRow struct {
 	Persistent bool
 	RevokedAt  *time.Time
 	ReplacedBy *int64
+	SessionID  string
 }
 
 func ReadRefreshTokens(tb testing.TB, ctx context.Context, pool *pgxpool.Pool) []RefreshTokenRow {
@@ -32,6 +33,7 @@ func ReadRefreshTokens(tb testing.TB, ctx context.Context, pool *pgxpool.Pool) [
 
 func equalRefreshToken(first, second RefreshTokenRow) bool {
 	return first.ID == second.ID &&
+		first.SessionID == second.SessionID &&
 		first.UserID == second.UserID &&
 		first.TokenHash == second.TokenHash &&
 		first.IssuedAt.Equal(second.IssuedAt) &&

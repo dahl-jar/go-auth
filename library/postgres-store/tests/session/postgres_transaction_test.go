@@ -24,7 +24,7 @@ func TestShouldFinishCommitAfterCancellation(t *testing.T) {
 	defer postgresstoretest.Rollback(t, ctx, holder)
 	holdToken(t, ctx, holder, tokenFor(fixture.userID))
 	input := tokenFor(fixture.userID)
-	token := testrows.RefreshTokenRow{UserID: input.UserID, TokenHash: input.TokenHash, IssuedAt: input.IssuedAt, ExpiresAt: input.ExpiresAt, Persistent: input.Persistent}
+	token := testrows.RefreshTokenRow{UserID: input.UserID, TokenHash: input.TokenHash, IssuedAt: input.IssuedAt, ExpiresAt: input.ExpiresAt, Persistent: input.Persistent, SessionID: input.SessionID}
 	caller, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inserted := make(chan struct{})
@@ -56,6 +56,6 @@ func TestShouldFinishCommitAfterCancellation(t *testing.T) {
 func holdToken(t *testing.T, ctx context.Context, holder pgx.Tx, token session.NewRefreshToken) {
 	t.Helper()
 	var tokenID int64
-	row := holder.QueryRow(ctx, mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent)
+	row := holder.QueryRow(ctx, mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent, token.SessionID)
 	testlogs.Must(t, row.Scan(&tokenID))
 }

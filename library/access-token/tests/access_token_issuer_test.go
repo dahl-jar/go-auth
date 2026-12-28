@@ -1,9 +1,11 @@
 package accesstokentests
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
 	"github.com/dahl-jar/go-auth/library/access-token/tests/mocks"
@@ -36,17 +38,28 @@ func TestShouldRejectInvalidAccessSettings(t *testing.T) {
 	}
 }
 
-func TestShouldIssueJavaAccessClaims(t *testing.T) {
+func TestShouldIssueSessionClaims(t *testing.T) {
 	t.Parallel()
 	issuer, secret := issuerWithClearedSecret(t)
 
-	firstToken, firstError := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion)
-	secondToken, secondError := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion)
+	firstToken, firstError := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion, mocks.AccessSessionID)
+	secondToken, secondError := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion, mocks.AccessSessionID)
 
-	firstID := wantJavaClaims(t, secret, firstToken, firstError)
-	secondID := wantJavaClaims(t, secret, secondToken, secondError)
+	firstID := wantAccessClaims(t, secret, firstToken, firstError)
+	secondID := wantAccessClaims(t, secret, secondToken, secondError)
 	if firstID == "" || firstID == secondID {
 		t.Error("issued tokens have empty or identical IDs")
+	}
+}
+
+func TestShouldRejectInvalidSessionOnIssue(t *testing.T) {
+	t.Parallel()
+	issuer := newIssuer(t, mocks.AccessConfig())
+
+	token, err := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion, uuid.Nil().String())
+
+	if token != "" || !errors.Is(err, accesstoken.ErrInvalid) || err.Error() != "invalid access token: "+badSessionID {
+		t.Errorf("Issue returned %d bytes and %v", len(token), err)
 	}
 }
 
@@ -57,7 +70,7 @@ func TestShouldRejectOversizedAccessTokensOnIssue(t *testing.T) {
 	config.Issuer = strings.Repeat(".", issuerLength)
 	issuer := newIssuer(t, config)
 
-	token, err := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion)
+	token, err := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion, mocks.AccessSessionID)
 
 	if token != "" || err == nil {
 		t.Errorf("Issue returned %d bytes, %v, want no token and an error", len(token), err)
@@ -71,7 +84,7 @@ func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
 	issuer := newIssuer(t, config)
 	before := time.Now().Unix()
 
-	token, err := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion)
+	token, err := issuer.Issue(mocks.AccessUserID, mocks.AccessVersion, mocks.AccessSessionID)
 	after := time.Now().Unix()
 
 	if err != nil {
@@ -80,7 +93,7 @@ func TestShouldUseTheSystemClockWhenNowIsNil(t *testing.T) {
 	wantIssuedBetween(t, config.Secret, token, before, after)
 }
 
-func TestShouldAcceptJavaAccessTokens(t *testing.T) {
+func TestShouldAcceptSingleAudience(t *testing.T) {
 	t.Parallel()
 	issuer, token := tokenWithAudience(t)
 
@@ -124,7 +137,7 @@ func TestShouldEnforceAccessExpiry(t *testing.T) {
 	config := mocks.AccessConfig()
 	config.Now = func() time.Time { return time.Unix(now, 0) }
 	issuer := newIssuer(t, config)
-	token := signedAccessToken(t, config.Secret, mocks.JavaClaims())
+	token := signedAccessToken(t, config.Secret, mocks.AccessClaims())
 
 	beforeExpiry, beforeError := issuer.Parse(token)
 	now = mocks.AccessEnd

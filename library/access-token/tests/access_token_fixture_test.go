@@ -24,10 +24,12 @@ const (
 )
 
 const (
-	issuerField   = "iss"
-	audienceField = "aud"
-	version       = "cv"
-	tokenIDField  = "jti"
+	issuerField    = "iss"
+	audienceField  = "aud"
+	version        = "cv"
+	tokenIDField   = "jti"
+	sessionIDField = "sid"
+	badSessionID   = "bad sid"
 )
 
 func signingInput(t *testing.T, header string, claims map[string]any) string {
@@ -101,7 +103,7 @@ func newIssuer(t *testing.T, config accesstoken.Config) *accesstoken.Issuer {
 
 func expectedFields(t *testing.T) map[string][]byte {
 	t.Helper()
-	claims := mocks.JavaClaims()
+	claims := mocks.AccessClaims()
 	delete(claims, tokenIDField)
 	fields := make(map[string][]byte, len(claims))
 	for field, value := range claims {
@@ -145,6 +147,9 @@ func invalidClaims() []claimCase {
 	)
 
 	return []claimCase{
+		{"should require session ID", badSessionID, func(claims map[string]any) { delete(claims, sessionIDField) }},
+		{"should reject zero session IDs", badSessionID, func(claims map[string]any) { claims[sessionIDField] = uuid.Nil().String() }},
+		{"should reject uppercase session IDs", badSessionID, func(claims map[string]any) { claims[sessionIDField] = strings.ToUpper(mocks.AccessSessionID) }},
 		{"should require expiry", "missing expiry", func(claims map[string]any) { delete(claims, "exp") }},
 		{"should reject tokens before their start time", "not yet valid", func(claims map[string]any) { claims[notBefore] = mocks.AccessStart + 1 }},
 		{requireIssuer, wrongIssuer, func(claims map[string]any) { delete(claims, issuerField) }},
@@ -175,9 +180,9 @@ func issuerWithClearedSecret(t *testing.T) (*accesstoken.Issuer, []byte) {
 	return issuer, secret
 }
 
-func wantJavaClaims(t *testing.T, secret []byte, token string, err error) string {
+func wantAccessClaims(t *testing.T, secret []byte, token string, err error) string {
 	t.Helper()
-	const fields = 7
+	const fields = 8
 
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +223,7 @@ func wantIssuedBetween(t *testing.T, secret []byte, token string, before, after 
 
 func wantClaims(t *testing.T, claims accesstoken.Claims, err error, credentialVersion int) {
 	t.Helper()
-	want := accesstoken.Claims{UserID: mocks.AccessUserID, CredentialVersion: credentialVersion}
+	want := accesstoken.Claims{UserID: mocks.AccessUserID, CredentialVersion: credentialVersion, SessionID: mocks.AccessSessionID}
 	if err != nil || claims != want {
 		t.Errorf("Parse returned %+v, %v, want %+v and no error", claims, err, want)
 	}
@@ -227,7 +232,7 @@ func wantClaims(t *testing.T, claims accesstoken.Claims, err error, credentialVe
 func tokenWithAudience(t *testing.T) (*accesstoken.Issuer, string) {
 	t.Helper()
 	config := mocks.AccessConfig()
-	claims := mocks.JavaClaims()
+	claims := mocks.AccessClaims()
 	claims[audienceField], claims[version] = mocks.AccessAudience, 0
 	return newIssuer(t, config), signedAccessToken(t, config.Secret, claims)
 }
@@ -239,7 +244,7 @@ func invalidToken(t *testing.T, edit func(map[string]any)) (*accesstoken.Issuer,
 	if edit == nil {
 		return issuer, "invalid"
 	}
-	claims := mocks.JavaClaims()
+	claims := mocks.AccessClaims()
 	edit(claims)
 	return issuer, signedAccessToken(t, config.Secret, claims)
 }
@@ -253,7 +258,7 @@ func invalidSignatures(t *testing.T) (*accesstoken.Issuer, []signatureCase) {
 	config.Secret = append(config.Secret, extraKeyBytes[:]...)
 	otherConfig := mocks.AccessConfig()
 	issuer := newIssuer(t, config)
-	claims := mocks.JavaClaims()
+	claims := mocks.AccessClaims()
 	input := signingInput(t, `{"alg":"HS384"}`, claims)
 	return issuer, []signatureCase{
 		{"should reject a different algorithm", sign(t, input, hmac.New(sha512.New384, config.Secret)), "wrong algorithm"},

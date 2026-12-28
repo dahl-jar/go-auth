@@ -14,6 +14,6 @@ func SeedToken(t *testing.T, pool *pgxpool.Pool, token session.NewRefreshToken) 
 	t.Helper()
 
 	var tokenID int64
-	testlogs.Must(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent).Scan(&tokenID))
+	testlogs.Must(t, pool.QueryRow(t.Context(), mocks.SeedToken, token.TokenHash, token.UserID, token.ExpiresAt, token.IssuedAt, token.Persistent, token.SessionID).Scan(&tokenID))
 	return tokenID
 }

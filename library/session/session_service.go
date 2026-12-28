@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"uuid"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
@@ -138,7 +139,7 @@ func (service *Service) Login(ctx context.Context, input LoginInput) (Grant, err
 			lifetime = service.config.RememberedLifetime
 		}
 		expires := now.Add(lifetime).Truncate(time.Microsecond)
-		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember}
+		newToken := NewRefreshToken{UserID: user.ID, IssuedAt: now, ExpiresAt: expires, Persistent: input.Remember, SessionID: uuid.NewV4().String()}
 		grant, _, err = service.grant(ctx, transaction, newToken, user.CredentialVersion, opaquetoken.New())
 		return err
 	})
@@ -215,12 +216,12 @@ func (service *Service) grant(ctx context.Context, transaction Tx, newToken NewR
 	grant, err := service.issueGrant(Grant{
 		UserID: newToken.UserID, RefreshToken: refreshToken,
 		RefreshExpiresAt: newToken.ExpiresAt, Persistent: newToken.Persistent,
-	}, credentialVersion)
+	}, credentialVersion, newToken.SessionID)
 	return grant, tokenID, err
 }
 
-func (service *Service) issueGrant(grant Grant, credentialVersion int) (Grant, error) {
-	accessToken, err := service.config.AccessTokens.Issue(grant.UserID, credentialVersion)
+func (service *Service) issueGrant(grant Grant, credentialVersion int, sessionID string) (Grant, error) {
+	accessToken, err := service.config.AccessTokens.Issue(grant.UserID, credentialVersion, sessionID)
 	if err != nil {
 		return Grant{}, err
 	}
@@ -250,7 +251,7 @@ func (service *Service) CheckAccessToken(ctx context.Context, accessToken string
 	if err != nil {
 		return 0, err
 	}
-	credentialVersion, err := service.config.Store.CredentialVersion(ctx, claims.UserID)
+	credentialVersion, active, err := service.config.Store.AccessState(ctx, claims.UserID, claims.SessionID, service.config.Now())
 	if errors.Is(err, ErrUserNotFound) {
 		return 0, fmt.Errorf("%w: user not found", accesstoken.ErrInvalid)
 	}
@@ -259,6 +260,9 @@ func (service *Service) CheckAccessToken(ctx context.Context, accessToken string
 	}
 	if credentialVersion != claims.CredentialVersion {
 		return 0, fmt.Errorf("%w: credential version mismatch", accesstoken.ErrInvalid)
+	}
+	if !active {
+		return 0, fmt.Errorf("%w: session ended", accesstoken.ErrInvalid)
 	}
 	return claims.UserID, nil
 }

@@ -6,6 +6,7 @@ import (
 
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
+	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/postgres-store/tests/mocks"
 )
@@ -14,6 +15,28 @@ func TestShouldUpgradeSchema(t *testing.T) {
 	const emailCheck = "chk_app_user_email_lower"
 	user := postgresstoretest.User{Username: mocks.RegistrationUser, Email: mocks.MixedEmail, PasswordHash: mocks.FirstHash}
 	scripts := postgresstoretest.Upgrades(t)
+	t.Run("should group tokens by session", func(t *testing.T) {
+		pool, script := oldSessions(t, scripts, user)
+
+		postgresstoretest.Execute(t, t.Context(), pool, script)
+
+		wantSessionGroups(t, testrows.ReadRefreshTokens(t, t.Context(), pool))
+	})
+	t.Run("should preserve session IDs on repeated upgrade", func(t *testing.T) {
+		pool, script, previous := upgradedSessions(t, scripts, user)
+
+		postgresstoretest.Execute(t, t.Context(), pool, script)
+
+		testrows.WantRefreshTokens(t, testrows.ReadRefreshTokens(t, t.Context(), pool), previous...)
+	})
+	t.Run("should keep sessions together after rollback", func(t *testing.T) {
+		pool, script, previous := upgradedSessions(t, scripts, user)
+		postgresstoretest.Execute(t, t.Context(), pool, mocks.RotateOldSession)
+
+		postgresstoretest.Execute(t, t.Context(), pool, script)
+
+		wantRotatedSession(t, testrows.ReadRefreshTokens(t, t.Context(), pool), previous)
+	})
 	t.Run("should normalize existing addresses on repeated upgrades", func(t *testing.T) {
 		pool, want := baselinePool(t, scripts[0], user)
 		var err error

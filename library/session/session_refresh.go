@@ -57,9 +57,17 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Grant
 	return result.grant, nil
 }
 
-func (service *Service) replay(ctx context.Context, transaction Tx, userID int64, now time.Time) (refreshResult, error) {
-	_, err := transaction.RevokeUserRefreshTokens(ctx, userID, now)
-	return refreshResult{replayOwnerID: &userID}, err
+func (service *Service) containReplay(ctx context.Context, transaction Tx, state refreshState) (refreshResult, error) {
+	active, err := transaction.IsSessionActive(ctx, state.userID, state.token.SessionID, state.now)
+	if err != nil {
+		return refreshResult{}, err
+	}
+	if !active {
+		service.config.Logger.WarnContext(ctx, refreshRefused, userKey, state.userID, reasonKey, "session ended")
+		return refreshResult{}, ErrInvalidRefreshToken
+	}
+	_, err = transaction.RevokeUserRefreshTokens(ctx, state.userID, state.now)
+	return refreshResult{replayOwnerID: &state.userID}, err
 }
 
 func (storedToken StoredRefreshToken) wasRotated() bool {
@@ -104,7 +112,7 @@ func (service *Service) rotate(ctx context.Context, transaction Tx, refreshToken
 func (service *Service) walkReplacements(ctx context.Context, transaction Tx, state refreshState) (refreshResult, error) {
 	for steps := 0; state.token.wasRotated(); steps++ {
 		if !state.now.Before(state.token.RevokedAt.Add(refreshWindow)) {
-			return service.replay(ctx, transaction, state.userID, state.now)
+			return service.containReplay(ctx, transaction, state)
 		}
 		if state.deleted {
 			break
@@ -114,14 +122,14 @@ func (service *Service) walkReplacements(ctx context.Context, transaction Tx, st
 			return refreshResult{}, ErrInvalidRefreshToken
 		}
 		state.refreshToken = service.tokens.Derive(rotationPurpose, state.refreshToken)
-		var err error
-		state.token, err = transaction.LockRefreshToken(ctx, service.tokens.Digest(state.refreshToken))
+		next, err := transaction.LockRefreshToken(ctx, service.tokens.Digest(state.refreshToken))
 		if errors.Is(err, ErrRefreshTokenNotFound) {
-			return service.replay(ctx, transaction, state.userID, state.now)
+			return service.containReplay(ctx, transaction, state)
 		}
 		if err != nil {
 			return refreshResult{}, err
 		}
+		state.token = next
 	}
 	return service.finishRefresh(ctx, transaction, state)
 }
@@ -139,10 +147,10 @@ func (service *Service) finishRefresh(ctx context.Context, transaction Tx, state
 		grant, err := service.issueGrant(Grant{
 			UserID: state.userID, RefreshToken: state.refreshToken,
 			RefreshExpiresAt: state.token.ExpiresAt, Persistent: state.token.Persistent,
-		}, state.credentialVersion)
+		}, state.credentialVersion, state.token.SessionID)
 		return refreshResult{grant: grant, reused: true}, err
 	}
-	newToken := NewRefreshToken{UserID: state.userID, IssuedAt: state.now, ExpiresAt: state.token.ExpiresAt, Persistent: state.token.Persistent}
+	newToken := NewRefreshToken{UserID: state.userID, IssuedAt: state.now, ExpiresAt: state.token.ExpiresAt, Persistent: state.token.Persistent, SessionID: state.token.SessionID}
 	successor := service.tokens.Derive(rotationPurpose, state.refreshToken)
 	grant, replacementID, err := service.grant(ctx, transaction, newToken, state.credentialVersion, successor)
 	if err != nil {

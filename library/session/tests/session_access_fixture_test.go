@@ -42,13 +42,20 @@ func (fixture *sessionFixture) wantAccessIsolation(t *testing.T, owner, other se
 	wantOwner(t, otherID, err, other.UserID)
 }
 
-func twoSessions(t *testing.T) (*sessionFixture, session.Grant) {
+func (fixture *sessionFixture) wantEndedSessionAccess(t *testing.T, ended, sibling session.Grant) {
+	t.Helper()
+	userID, err := fixture.service.CheckAccessToken(t.Context(), ended.AccessToken)
+	wantInvalidAccess(t, userID, err, endedSession)
+	fixture.requireLiveAccess(t, sibling.AccessToken)
+}
+
+func twoSessions(t *testing.T) (*sessionFixture, session.Grant, session.Grant) {
 	t.Helper()
 	fixture := verifiedFixture(t)
 	original := fixture.startSession(t, ordinary)
-	fixture.startSession(t, ordinary)
+	sibling := fixture.startSession(t, ordinary)
 	fixture.logs.Reset()
-	return fixture, original
+	return fixture, original, sibling
 }
 
 func (fixture *sessionFixture) wantSelectedLogout(t *testing.T, loggedOutAt time.Time) {
@@ -61,7 +68,7 @@ func (fixture *sessionFixture) wantSelectedLogout(t *testing.T, loggedOutAt time
 
 func beforeRevokeAll(t *testing.T) (*sessionFixture, session.Grant, session.Grant, time.Time) {
 	t.Helper()
-	fixture, prior := twoSessions(t)
+	fixture, prior, _ := twoSessions(t)
 	fixture.startSession(t, remember)
 	other := fixture.other(t)
 	loggedOutAt := fixture.clock.Now()
@@ -111,7 +118,7 @@ func wantUndefinedColumn(t *testing.T, grant session.Grant, err error) {
 
 func afterLogout(t *testing.T) (*sessionFixture, string, time.Time) {
 	t.Helper()
-	fixture, original := twoSessions(t)
+	fixture, original, _ := twoSessions(t)
 	testlogs.Must(t, fixture.service.Logout(t.Context(), original.RefreshToken))
 	fixture.logs.Reset()
 	loggedOutAt := fixture.clock.Now()

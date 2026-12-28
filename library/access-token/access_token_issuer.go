@@ -19,6 +19,7 @@ const (
 	wrongIssuer        = "wrong issuer"
 	wrongAudience      = "wrong audience"
 	malformed          = "malformed"
+	badSessionID       = "bad sid"
 )
 
 var ErrInvalid = errors.New("invalid access token")
@@ -34,6 +35,7 @@ type Config struct {
 type Claims struct {
 	UserID            int64
 	CredentialVersion int
+	SessionID         string
 }
 
 type Issuer struct {
@@ -43,7 +45,8 @@ type Issuer struct {
 
 type accessClaims struct {
 	jwt.RegisteredClaims
-	CredentialVersion *int `json:"cv"`
+	SessionID         string `json:"sid"`
+	CredentialVersion *int   `json:"cv"`
 }
 
 func NewIssuer(config Config) (*Issuer, error) {
@@ -72,7 +75,10 @@ func NewIssuer(config Config) (*Issuer, error) {
 	return &Issuer{config: config, parser: parser}, nil
 }
 
-func (issuer *Issuer) Issue(userID int64, credentialVersion int) (string, error) {
+func (issuer *Issuer) Issue(userID int64, credentialVersion int, sessionID string) (string, error) {
+	if !validSessionID(sessionID) {
+		return "", fmt.Errorf("%w: %s", ErrInvalid, badSessionID)
+	}
 	now := issuer.config.Now()
 	claims := accessClaims{
 		Issuer:            issuer.config.Issuer,
@@ -82,6 +88,7 @@ func (issuer *Issuer) Issue(userID int64, credentialVersion int) (string, error)
 		IssuedAt:          jwt.NewNumericDate(now),
 		ExpiresAt:         jwt.NewNumericDate(now.Add(issuer.config.Lifetime)),
 		CredentialVersion: &credentialVersion,
+		SessionID:         sessionID,
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(issuer.config.Secret)
 	if err != nil {
@@ -112,7 +119,15 @@ func (issuer *Issuer) Parse(token string) (Claims, error) {
 	if err != nil {
 		return invalid("bad sub")
 	}
-	return Claims{UserID: userID, CredentialVersion: *claims.CredentialVersion}, nil
+	if !validSessionID(claims.SessionID) {
+		return invalid(badSessionID)
+	}
+	return Claims{UserID: userID, CredentialVersion: *claims.CredentialVersion, SessionID: claims.SessionID}, nil
+}
+
+func validSessionID(sessionID string) bool {
+	parsed, err := uuid.Parse(sessionID)
+	return err == nil && parsed != uuid.Nil() && parsed.String() == sessionID
 }
 
 func (issuer *Issuer) signingKey(_ *jwt.Token) (any, error) {
