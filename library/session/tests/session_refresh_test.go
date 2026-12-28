@@ -10,6 +10,7 @@ import (
 	testlocks "github.com/dahl-jar/go-auth/library/internal/test-locks"
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
+	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	"github.com/dahl-jar/go-auth/library/session"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
 )
@@ -53,8 +54,9 @@ func TestShouldKeepFixedSessionEnd(t *testing.T) {
 func TestShouldRenewIdleLimit(t *testing.T) {
 	fixture, original := beforeRotation(t)
 	fixture.logs.Reset()
+	ctx := postgresstoretest.Canceled(t.Context())
 
-	rotated, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+	rotated, err := fixture.service.Refresh(ctx, original.RefreshToken)
 
 	testlogs.Must(t, err)
 	fixture.wantClaims(t, rotated, fixture.user.CredentialVersion+1)
@@ -165,10 +167,13 @@ func TestShouldContainRefreshReplay(t *testing.T) {
 		fixture.startSession(t, remember)
 		other := fixture.other(t)
 		replayedAt := fixture.clock.Advance(replayDelay)
+		fixture.logs.Reset()
+		ctx := postgresstoretest.Canceled(t.Context())
 
-		grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+		grant, err := fixture.service.Refresh(ctx, original.RefreshToken)
 
 		wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+		fixture.wantEvent(t, "WARN", refreshWarning, "token replay", fixture.userID, fixture.secrets(t, original, latest, other)...)
 		records := fixture.wantRows(t, 4)
 		if !records[1].revokedAt(replayedAt) || !records[2].revokedAt(replayedAt) {
 			t.Error("latest or sibling session survived replay")
@@ -373,21 +378,47 @@ func TestShouldLimitReuseSteps(t *testing.T) {
 func TestShouldReportFailedActivityCheck(t *testing.T) {
 	fixture, original, latest := rotationChain(t, 1)
 	fixture.clock.Advance(replayDelay)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	config := fixture.config
-	config.Now = func() time.Time {
-		cancel()
-		return fixture.clock.Now()
-	}
-	service := testsetup.NewSessionService(t, config)
+	store := fixture.wrapStore(t)
+	store.activityError = errors.New("activity check failed")
 
-	grant, err := service.Refresh(ctx, original.RefreshToken)
+	grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
 
-	wantRefusal(t, grant, err, context.Canceled)
+	wantRefusal(t, grant, err, store.activityError)
 	if errors.Is(err, session.ErrInvalidRefreshToken) {
 		t.Error("activity failure reported as invalid refresh")
 	}
 	fixture.wantSilent(t)
 	fixture.wantActiveToken(t, latest, 1)
+}
+
+func TestShouldLimitRefreshTime(t *testing.T) {
+	const limit = 5 * time.Second
+	fixture := verifiedFixture(t)
+	original := fixture.startSession(t, ordinary)
+	store := fixture.wrapStore(t)
+	before := time.Now()
+
+	grant, err := fixture.service.Refresh(t.Context(), original.RefreshToken)
+
+	after := time.Now()
+	fixture.wantGrant(t, grant, err)
+	deadline, _ := store.received.Deadline()
+	if deadline.Before(before.Add(limit)) || deadline.After(after.Add(limit)) {
+		t.Errorf("refresh deadline %v, want between %v and %v", deadline, before.Add(limit), after.Add(limit))
+	}
+}
+
+func TestShouldKeepCallerValues(t *testing.T) {
+	type requestKey struct{}
+	fixture := verifiedFixture(t)
+	original := fixture.startSession(t, ordinary)
+	store := fixture.wrapStore(t)
+	ctx := context.WithValue(t.Context(), requestKey{}, "request")
+
+	grant, err := fixture.service.Refresh(ctx, original.RefreshToken)
+
+	fixture.wantGrant(t, grant, err)
+	if store.received.Value(requestKey{}) != "request" {
+		t.Error("refresh lost the caller's context values")
+	}
 }

@@ -10,6 +10,7 @@ const (
 	rotationPurpose = "refresh rotation v1"
 	maxReuseSteps   = 10
 	refreshWindow   = 10 * time.Second
+	refreshTimeout  = 5 * time.Second
 )
 
 type refreshState struct {
@@ -33,10 +34,12 @@ func (service *Service) Refresh(ctx context.Context, refreshToken string) (Grant
 		service.config.Logger.WarnContext(ctx, refreshRefused, reasonKey, "empty token")
 		return Grant{}, ErrInvalidRefreshToken
 	}
+	refreshContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+	defer cancel()
 	var result refreshResult
-	err := service.config.Store.InTransaction(ctx, func(transaction Tx) error {
+	err := service.config.Store.InTransaction(refreshContext, func(transaction Tx) error {
 		var err error
-		result, err = service.rotate(ctx, transaction, refreshToken)
+		result, err = service.rotate(refreshContext, transaction, refreshToken)
 		return err
 	})
 	if result.replayOwnerID != nil {
