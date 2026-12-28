@@ -155,8 +155,7 @@ func sendRequest(t *testing.T, client *http.Client, request *http.Request) respo
 	must(t, err)
 	body, readErr := io.ReadAll(httpResponse.Body)
 	closeErr := httpResponse.Body.Close()
-	must(t, readErr)
-	must(t, closeErr)
+	must(t, errors.Join(readErr, closeErr))
 	return response{httpResponse.StatusCode, httpResponse.Header.Clone(), body}
 }
 
@@ -303,10 +302,10 @@ func (fixture *sessionFixture) distinctLogoutRequest(t *testing.T, token string,
 
 type requestKey struct{}
 
-func (fixture *sessionFixture) failingLogin(t *testing.T) *http.Request {
+func (fixture *sessionFixture) brokenRequest(t *testing.T, path string, failure error) *http.Request {
 	t.Helper()
-	request := newRequest(t, fixture, http.MethodPost, loginPath, "")
-	request.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
+	request := fixture.withCookie(t, path, refreshName, rand.Text())
+	request.Body = io.NopCloser(iotest.ErrReader(failure))
 	return request
 }
 
@@ -473,8 +472,7 @@ func (fixture *sessionFixture) twoUsers(t *testing.T, config sessionhttp.Config)
 
 func (fixture *sessionFixture) limitedHandlers(t *testing.T) (*sessionhttp.Handlers, *ratelimit.Service) {
 	t.Helper()
-	const epochSeconds = 1800000000
-	const fractionalNanos = 123456789
+	const epochSeconds, fractionalNanos = 1800000000, 123456789
 	clock := testsetup.NewClock(time.Unix(epochSeconds, fractionalNanos).UTC())
 	service, err := ratelimit.NewService(ratelimit.Config{
 		Store: postgresstore.NewRateLimitStore(fixture.pool), Now: clock.Now,

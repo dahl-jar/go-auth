@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/dahl-jar/go-auth/library/session"
@@ -48,6 +49,10 @@ func (handlers *Handlers) readLogin(writer http.ResponseWriter, request *http.Re
 	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, handlers.config.MaxBodyBytes))
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 		writeProblem(writer, http.StatusRequestEntityTooLarge, "Request body too large")
+		return session.LoginInput{}, false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeProblem(writer, http.StatusRequestTimeout, "Request body timed out")
 		return session.LoginInput{}, false
 	}
 	if err != nil {
