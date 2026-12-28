@@ -2,6 +2,8 @@
 
 Each service package has `NewService(Config)`, and each config takes a store from `postgres-store`. Go-auth limits login when you set `LoginLimit` and other [authentication routes](#rate-limits) when you wrap them with `Limit`.
 
+JSON encoding and decoding leave out the secret fields of the library's record types, for example `session.LoginInput`, `session.Grant` and `outbox.Message`. They also leave out `LoginInput.Identifier`, `VerifyInput.Username` and `Message.Recipient`. An application needs its own type for a JSON request or response with these fields.
+
 ## Registration
 
 1. `signups.Register(ctx, email)` queues a verification link that works for 24 hours.

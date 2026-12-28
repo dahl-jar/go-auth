@@ -2,13 +2,14 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 )
 
 type Claim struct {
 	Message     Message
-	SealedToken []byte
+	SealedToken []byte `json:"-"`
 	Attempt     int64
 	Remaining   time.Duration
 }
@@ -17,6 +18,12 @@ var _ slog.LogValuer = Claim{}
 
 func (claim Claim) LogValue() slog.Value {
 	return slog.GroupValue(slog.Int64(messageKey, claim.Message.ID), slog.String(kindKey, claim.Message.Kind), slog.Time(expiryKey, claim.Message.ExpiresAt), slog.Int64(attemptKey, claim.Attempt))
+}
+
+var _ fmt.Formatter = Claim{}
+
+func (claim Claim) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }
 
 type (

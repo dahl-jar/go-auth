@@ -27,7 +27,7 @@ type StoredRefreshToken struct {
 
 type NewRefreshToken struct {
 	UserID           int64
-	TokenHash        string
+	TokenHash        string `json:"-"`
 	IssuedAt         time.Time
 	ExpiresAt        time.Time
 	Persistent       bool
@@ -71,4 +71,10 @@ var _ slog.LogValuer = NewRefreshToken{}
 
 func (token NewRefreshToken) LogValue() slog.Value {
 	return slog.StringValue(redacted)
+}
+
+var _ fmt.Formatter = NewRefreshToken{}
+
+func (token NewRefreshToken) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
 }

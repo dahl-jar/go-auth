@@ -13,7 +13,7 @@ const SealKeyBytes = 32
 var ErrSealInvalid = errors.New("opaquetoken: sealed token invalid")
 
 type Sealer struct {
-	ciphers []cipher.AEAD
+	ciphers func() []cipher.AEAD
 }
 
 var _ slog.LogValuer = (*Sealer)(nil)
@@ -36,23 +36,23 @@ func NewSealer(keys [][]byte) (*Sealer, error) {
 			return nil, err
 		}
 	}
-	return &Sealer{ciphers: ciphers}, nil
+	return &Sealer{ciphers: func() []cipher.AEAD { return ciphers }}, nil
 }
 
 func (sealer *Sealer) checkInitialized() {
-	if sealer == nil || len(sealer.ciphers) == 0 {
+	if sealer == nil || sealer.ciphers == nil {
 		panic("opaquetoken: uninitialized sealer")
 	}
 }
 
 func (sealer *Sealer) Seal(token, binding string) []byte {
 	sealer.checkInitialized()
-	return sealer.ciphers[0].Seal(nil, nil, []byte(token), []byte(binding))
+	return sealer.ciphers()[0].Seal(nil, nil, []byte(token), []byte(binding))
 }
 
 func (sealer *Sealer) Open(sealed []byte, binding string) (string, error) {
 	sealer.checkInitialized()
-	for _, tokenCipher := range sealer.ciphers {
+	for _, tokenCipher := range sealer.ciphers() {
 		token, err := tokenCipher.Open(nil, nil, sealed, []byte(binding))
 		if err == nil {
 			return string(token), nil
@@ -63,4 +63,10 @@ func (sealer *Sealer) Open(sealed []byte, binding string) (string, error) {
 
 func (sealer *Sealer) LogValue() slog.Value {
 	return slog.GroupValue()
+}
+
+var _ fmt.Formatter = Sealer{}
+
+func (sealer Sealer) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, "[redacted]")
 }

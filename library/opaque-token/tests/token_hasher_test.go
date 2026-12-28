@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dahl-jar/go-auth/library/opaque-token/tests/mocks"
-
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
+	"github.com/dahl-jar/go-auth/library/opaque-token/tests/mocks"
 )
 
 func TestShouldEnforceMinimumKeyLength(t *testing.T) {
@@ -120,4 +120,26 @@ func TestShouldPanicOnUninitializedHasher(t *testing.T) {
 			wantPanic(t, value, "opaquetoken: uninitialized hasher")
 		})
 	}
+}
+
+const markedKey = "hasher-marker-01234567890123456789"
+
+func TestShouldRedactNestedHasher(t *testing.T) {
+	t.Parallel()
+	key := []byte(markedKey)
+	hasher := newHasher(t, key)
+
+	logs := testlogs.LogNested(t, *hasher)
+
+	testlogs.WantNestedRedacted(t, logs, nil, key)
+}
+
+func TestShouldHidePrivateHasherKey(t *testing.T) {
+	t.Parallel()
+	key := []byte(markedKey)
+	hasher := newHasher(t, key)
+
+	printed := testlogs.PrintPrivate(*hasher)
+
+	testlogs.WantNoKeySecrets(t, printed, nil, key)
 }

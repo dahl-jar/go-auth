@@ -3,6 +3,7 @@ package verification
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"time"
@@ -57,4 +58,10 @@ var _ slog.LogValuer = Config{}
 
 func (config Config) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
+}
+
+var _ fmt.Formatter = Config{}
+
+func (config Config) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }

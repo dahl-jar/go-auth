@@ -44,7 +44,8 @@ type Config struct {
 }
 
 type Input struct {
-	Token, NewPassword string
+	Token       string `json:"-"`
+	NewPassword string `json:"-"`
 }
 
 var _ slog.LogValuer = Config{}
@@ -53,10 +54,22 @@ func (config Config) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
 }
 
+var _ fmt.Formatter = Config{}
+
+func (config Config) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
+}
+
 var _ slog.LogValuer = Input{}
 
 func (input Input) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
+}
+
+var _ fmt.Formatter = Input{}
+
+func (input Input) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }
 
 func (config Config) validate() error {

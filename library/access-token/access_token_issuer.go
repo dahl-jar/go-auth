@@ -11,6 +11,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+const redacted = "[redacted]"
+
 const (
 	maxTokenBytes      = 4096
 	minimumSecretBytes = 32
@@ -32,6 +34,12 @@ type Config struct {
 	Now      func() time.Time
 }
 
+var _ fmt.Formatter = Config{}
+
+func (config Config) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
+}
+
 type Claims struct {
 	UserID            int64
 	CredentialVersion int
@@ -40,7 +48,14 @@ type Claims struct {
 
 type Issuer struct {
 	config Config
+	secret func() []byte
 	parser *jwt.Parser
+}
+
+var _ fmt.Formatter = Issuer{}
+
+func (issuer Issuer) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
 }
 
 type accessClaims struct {
@@ -61,7 +76,8 @@ func NewIssuer(config Config) (*Issuer, error) {
 		return nil, errors.New("access token lifetime must be at least one second")
 	}
 
-	config.Secret = bytes.Clone(config.Secret)
+	secret := bytes.Clone(config.Secret)
+	config.Secret = nil
 	if config.Now == nil {
 		config.Now = time.Now
 	}
@@ -72,7 +88,7 @@ func NewIssuer(config Config) (*Issuer, error) {
 		jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(config.Now),
 	)
-	return &Issuer{config: config, parser: parser}, nil
+	return &Issuer{config: config, secret: func() []byte { return secret }, parser: parser}, nil
 }
 
 func (issuer *Issuer) Lifetime() time.Duration {
@@ -94,7 +110,7 @@ func (issuer *Issuer) Issue(userID int64, credentialVersion int, sessionID strin
 		CredentialVersion: &credentialVersion,
 		SessionID:         sessionID,
 	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(issuer.config.Secret)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(issuer.secret())
 	if err != nil {
 		return "", err
 	}
@@ -135,7 +151,7 @@ func validSessionID(sessionID string) bool {
 }
 
 func (issuer *Issuer) signingKey(_ *jwt.Token) (any, error) {
-	return issuer.config.Secret, nil
+	return issuer.secret(), nil
 }
 
 func invalid(reason string) (Claims, error) {

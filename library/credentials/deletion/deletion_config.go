@@ -2,14 +2,16 @@ package deletion
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/dahl-jar/go-auth/library/password"
 )
 
+const privateValue = "[redacted]"
+
 const (
-	privateValue          = "[redacted]"
 	defaultGracePeriod    = 30 * 24 * time.Hour
 	defaultNoticeLifetime = 24 * time.Hour
 	defaultPurgeBatch     = 1000
@@ -28,7 +30,7 @@ type Config struct {
 
 type Input struct {
 	UserID          int64
-	CurrentPassword string
+	CurrentPassword string `json:"-"`
 }
 
 var (
@@ -58,4 +60,10 @@ func (config Config) LogValue() slog.Value {
 
 func (input Input) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
+}
+
+var _ fmt.Formatter = Input{}
+
+func (input Input) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }
