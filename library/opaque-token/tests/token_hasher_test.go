@@ -122,9 +122,11 @@ func TestShouldPanicOnUninitializedHasher(t *testing.T) {
 	}
 }
 
+const markedKey = "hasher-marker-01234567890123456789"
+
 func TestShouldRedactNestedHasher(t *testing.T) {
 	t.Parallel()
-	key := []byte("hasher-marker-01234567890123456789")
+	key := []byte(markedKey)
 	hasher := newHasher(t, key)
 
 	logs := testlogs.LogNested(t, *hasher)
@@ -134,7 +136,7 @@ func TestShouldRedactNestedHasher(t *testing.T) {
 
 func TestShouldHidePrivateHasherKey(t *testing.T) {
 	t.Parallel()
-	key := []byte("hasher-marker-01234567890123456789")
+	key := []byte(markedKey)
 	hasher := newHasher(t, key)
 
 	printed := testlogs.PrintPrivate(*hasher)

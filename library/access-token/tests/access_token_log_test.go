@@ -8,11 +8,16 @@ import (
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 )
 
+func markedIssuer(t *testing.T) (*accesstoken.Issuer, []byte) {
+	t.Helper()
+	secret := []byte("issuer-marker-01234567890123456789")
+	return newIssuer(t, accesstoken.Config{Secret: secret, Issuer: "issuer", Audience: "audience", Lifetime: time.Minute}), secret
+}
+
 func TestShouldRedactNestedKeys(t *testing.T) {
 	t.Parallel()
 	config := accesstoken.Config{Secret: []byte("config-marker")}
-	secret := []byte("issuer-marker-01234567890123456789")
-	issuer := newIssuer(t, accesstoken.Config{Secret: secret, Issuer: "issuer", Audience: "audience", Lifetime: time.Minute})
+	issuer, secret := markedIssuer(t)
 
 	cases := []testlogs.NestedRecord{
 		{Name: "should redact nested Config", Record: config, Keys: [][]byte{config.Secret}},
@@ -31,8 +36,7 @@ func TestShouldRedactNestedKeys(t *testing.T) {
 
 func TestShouldHidePrivateIssuerKey(t *testing.T) {
 	t.Parallel()
-	secret := []byte("issuer-marker-01234567890123456789")
-	issuer := newIssuer(t, accesstoken.Config{Secret: secret, Issuer: "issuer", Audience: "audience", Lifetime: time.Minute})
+	issuer, secret := markedIssuer(t)
 
 	printed := testlogs.PrintPrivate(*issuer)
 
