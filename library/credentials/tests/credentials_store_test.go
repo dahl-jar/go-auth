@@ -36,3 +36,12 @@ func wantUserLogs(t *testing.T, jsonLogs, textLogs *bytes.Buffer) {
 		"wrapper": testlogs.Line{"User": testlogs.Line{"ID": 0, "Email": "", "Deleted": false}},
 	})
 }
+
+func TestShouldRedactNestedPasswordCheck(t *testing.T) {
+	t.Parallel()
+	record := credentials.PasswordCheck{CurrentPassword: "CurrentPassword-marker"}
+
+	logs := testlogs.LogNested(t, record)
+
+	testlogs.WantNestedRedacted(t, logs, []string{record.CurrentPassword})
+}

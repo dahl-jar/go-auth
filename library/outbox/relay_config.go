@@ -3,6 +3,7 @@ package outbox
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"math/big"
@@ -35,6 +36,12 @@ var _ slog.LogValuer = RelayConfig{}
 
 func (config RelayConfig) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
+}
+
+var _ fmt.Formatter = RelayConfig{}
+
+func (config RelayConfig) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }
 
 func jitter(retryDelay time.Duration) time.Duration {

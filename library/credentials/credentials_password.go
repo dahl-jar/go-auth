@@ -3,6 +3,7 @@ package credentials
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"github.com/dahl-jar/go-auth/library/password"
@@ -23,13 +24,19 @@ type PasswordCheck struct {
 	Logger          *slog.Logger
 	RefusedEvent    string
 	UserID          int64
-	CurrentPassword string
+	CurrentPassword string `json:"-"`
 }
 
 var _ slog.LogValuer = PasswordCheck{}
 
 func (check PasswordCheck) LogValue() slog.Value {
 	return slog.StringValue(redacted)
+}
+
+var _ fmt.Formatter = PasswordCheck{}
+
+func (check PasswordCheck) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
 }
 
 func VerifyCurrentPassword(ctx context.Context, check PasswordCheck) (string, error) {

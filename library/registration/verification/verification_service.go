@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"time"
@@ -28,13 +29,21 @@ type Service struct {
 }
 
 type VerifyInput struct {
-	Token, Username, Password string
+	Token    string `json:"-"`
+	Username string `json:"-"`
+	Password string `json:"-"`
 }
 
 var _ slog.LogValuer = VerifyInput{}
 
 func (input VerifyInput) LogValue() slog.Value {
 	return slog.StringValue(privateValue)
+}
+
+var _ fmt.Formatter = VerifyInput{}
+
+func (input VerifyInput) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, privateValue)
 }
 
 func NewService(config Config) (*Service, error) {

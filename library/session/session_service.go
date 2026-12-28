@@ -42,15 +42,15 @@ type Config struct {
 }
 
 type LoginInput struct {
-	Identifier string
-	Password   string
+	Identifier string `json:"-"`
+	Password   string `json:"-"`
 	Remember   bool
 }
 
 type Grant struct {
 	UserID           int64
-	AccessToken      string
-	RefreshToken     string
+	AccessToken      string `json:"-"`
+	RefreshToken     string `json:"-"`
 	RefreshExpiresAt time.Time
 	Persistent       bool
 }
@@ -61,16 +61,34 @@ func (config Config) LogValue() slog.Value {
 	return slog.StringValue(redacted)
 }
 
+var _ fmt.Formatter = Config{}
+
+func (config Config) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
+}
+
 var _ slog.LogValuer = LoginInput{}
 
 func (input LoginInput) LogValue() slog.Value {
 	return slog.StringValue(redacted)
 }
 
+var _ fmt.Formatter = LoginInput{}
+
+func (input LoginInput) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
+}
+
 var _ slog.LogValuer = Grant{}
 
 func (grant Grant) LogValue() slog.Value {
 	return slog.StringValue(redacted)
+}
+
+var _ fmt.Formatter = Grant{}
+
+func (grant Grant) Format(state fmt.State, _ rune) {
+	_, _ = fmt.Fprint(state, redacted)
 }
 
 type Service struct {

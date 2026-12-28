@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,7 @@ func WantNoKeySecrets(t *testing.T, logs []byte, err error, keys ...[]byte) {
 			logs,
 			err,
 			string(key),
+			fmt.Sprintf("%d", key),
 			hex.EncodeToString(key),
 			base64.StdEncoding.EncodeToString(key),
 			base64.RawURLEncoding.EncodeToString(key),
