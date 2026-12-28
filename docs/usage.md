@@ -13,7 +13,7 @@ Each service package has `NewService(Config)`, and each config takes a store fro
 
 Signing out ends the session's refresh token and its access tokens immediately, and an access token also stops working when its session expires. The service checks the session in the database on each request.
 
-For an existing database, stop every running instance, apply [0005_session_id.sql](../library/postgres-store/upgrades/0005_session_id.sql) after earlier upgrades, and start the new version. An old instance that still runs after the upgrade fails each login and refresh. After the upgrade, access tokens from an older version get HTTP 401, and a refresh gives a new access token without a new sign-in. An application with its own session store must add the session ID to its rows and write `AccessState` and `IsSessionActive`.
+For an existing database, stop every running instance, apply [0005_session_id.sql](../library/postgres-store/upgrades/0005_session_id.sql) after earlier upgrades, and start the new version. An old instance that still runs after the upgrade cannot sign users in or replace refresh tokens. After the upgrade, access tokens from an older version get HTTP 401, and a refresh gives a new access token without a new sign-in. An application with its own session store must add the session ID to its rows and write `AccessState` and `IsSessionActive`. An application that calls `Issue` itself must pass the session ID.
 
 `session-http` has the HTTP handlers, and the application chooses the paths:
 
