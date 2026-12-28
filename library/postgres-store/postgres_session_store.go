@@ -66,6 +66,9 @@ var replacePasswordHash string
 
 func New(pool *pgxpool.Pool) *SessionStore { return &SessionStore{pool: pool} }
 func (store *SessionStore) InTransaction(ctx context.Context, work func(transaction session.Tx) error) error {
+	if store == nil || store.pool == nil {
+		return errUninitializedStore
+	}
 	return transact(ctx, store.pool, func(transaction pgx.Tx) error {
 		return work(sessionTx{tx: transaction})
 	})
@@ -79,6 +82,9 @@ func lookupError(err, missing error) error {
 }
 
 func (store *SessionStore) AccessState(ctx context.Context, userID int64, sessionID string, now time.Time) (version int, active bool, err error) {
+	if store == nil || store.pool == nil {
+		return 0, false, errUninitializedStore
+	}
 	err = store.pool.QueryRow(ctx, readAccessState, userID, sessionID, now).Scan(&version, &active)
 	if err != nil {
 		return 0, false, lookupError(err, session.ErrUserNotFound)
@@ -91,6 +97,9 @@ func (transaction sessionTx) LockUserByIdentifier(ctx context.Context, username,
 }
 
 func (store *SessionStore) UserByIdentifier(ctx context.Context, username, email string) (session.StoredUser, error) {
+	if store == nil || store.pool == nil {
+		return session.StoredUser{}, errUninitializedStore
+	}
 	return scanUser(store.pool.QueryRow(ctx, readUser, username, email))
 }
 
