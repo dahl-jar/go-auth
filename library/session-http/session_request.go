@@ -2,11 +2,13 @@ package sessionhttp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/dahl-jar/go-auth/library/session"
@@ -49,8 +51,14 @@ func (handlers *Handlers) readLogin(writer http.ResponseWriter, request *http.Re
 		writeProblem(writer, http.StatusRequestEntityTooLarge, "Request body too large")
 		return session.LoginInput{}, false
 	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeProblem(writer, http.StatusRequestTimeout, "Request body timed out")
+		return session.LoginInput{}, false
+	}
 	if err != nil {
-		handlers.fail(writer, request, loginRoute, err)
+		if request.Context().Err() != context.Canceled {
+			handlers.fail(writer, request, loginRoute, err)
+		}
 		return session.LoginInput{}, false
 	}
 	input, ok := decodeLogin(body)

@@ -83,10 +83,7 @@ func (service *Service) finishRequest(ctx context.Context, remaining time.Durati
 		case <-ctx.Done():
 		}
 	}
-	if canceled := ctx.Err(); canceled != nil {
-		return canceled
-	}
-	return err
+	return cmp.Or(err, ctx.Err())
 }
 
 func (service *Service) request(ctx context.Context, transaction credentials.Tx, email string) (credentials.Result, error) {

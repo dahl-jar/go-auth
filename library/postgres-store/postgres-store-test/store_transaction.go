@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,4 +46,10 @@ func Canceled(ctx context.Context) context.Context {
 	child, cancel := context.WithCancel(ctx)
 	cancel()
 	return child
+}
+
+func Expired(ctx context.Context) context.Context {
+	expired, cancel := context.WithDeadline(ctx, time.Time{})
+	defer cancel()
+	return expired
 }

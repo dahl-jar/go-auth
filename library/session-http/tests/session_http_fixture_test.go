@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -154,13 +155,13 @@ func sendRequest(t *testing.T, client *http.Client, request *http.Request) respo
 	must(t, err)
 	body, readErr := io.ReadAll(httpResponse.Body)
 	closeErr := httpResponse.Body.Close()
-	must(t, readErr)
-	must(t, closeErr)
+	must(t, errors.Join(readErr, closeErr))
 	return response{httpResponse.StatusCode, httpResponse.Header.Clone(), body}
 }
 
 func serveRequest(handler http.Handler, request *http.Request) response {
 	writer := httptest.NewRecorder()
+	writer.Code = 0
 	handler.ServeHTTP(writer, request)
 	return response{writer.Code, writer.Header().Clone(), writer.Body.Bytes()}
 }
@@ -239,10 +240,14 @@ func (fixture *sessionFixture) seedOther(t *testing.T) (int64, session.LoginInpu
 type countingStore struct {
 	session.Store
 	transactions atomic.Int64
+	failure      error
 }
 
 func (store *countingStore) InTransaction(ctx context.Context, work func(session.Tx) error) error {
 	store.transactions.Add(1)
+	if store.failure != nil {
+		return store.failure
+	}
 	return store.Store.InTransaction(ctx, work)
 }
 
@@ -258,12 +263,6 @@ func (parent parentContext) Value(key any) any {
 		return parent.value
 	}
 	return parent.Context.Value(key)
-}
-
-type failingBody struct{}
-
-func (*failingBody) Read([]byte) (int, error) {
-	return 0, io.ErrUnexpectedEOF
 }
 
 func (fixture *sessionFixture) attemptLogin(t *testing.T, input session.LoginInput) response {
@@ -303,10 +302,10 @@ func (fixture *sessionFixture) distinctLogoutRequest(t *testing.T, token string,
 
 type requestKey struct{}
 
-func (fixture *sessionFixture) failingLogin(t *testing.T) *http.Request {
+func (fixture *sessionFixture) brokenRequest(t *testing.T, path string, failure error) *http.Request {
 	t.Helper()
-	request := newRequest(t, fixture, http.MethodPost, loginPath, "")
-	request.Body = io.NopCloser(new(failingBody))
+	request := fixture.withCookie(t, path, refreshName, rand.Text())
+	request.Body = io.NopCloser(iotest.ErrReader(failure))
 	return request
 }
 
@@ -473,8 +472,7 @@ func (fixture *sessionFixture) twoUsers(t *testing.T, config sessionhttp.Config)
 
 func (fixture *sessionFixture) limitedHandlers(t *testing.T) (*sessionhttp.Handlers, *ratelimit.Service) {
 	t.Helper()
-	const epochSeconds = 1800000000
-	const fractionalNanos = 123456789
+	const epochSeconds, fractionalNanos = 1800000000, 123456789
 	clock := testsetup.NewClock(time.Unix(epochSeconds, fractionalNanos).UTC())
 	service, err := ratelimit.NewService(ratelimit.Config{
 		Store: postgresstore.NewRateLimitStore(fixture.pool), Now: clock.Now,

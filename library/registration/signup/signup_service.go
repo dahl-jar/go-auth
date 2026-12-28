@@ -73,10 +73,7 @@ func (service *Service) finishRegistration(ctx context.Context, remaining time.D
 		case <-ctx.Done():
 		}
 	}
-	if canceled := ctx.Err(); canceled != nil {
-		return canceled
-	}
-	return err
+	return cmp.Or(err, ctx.Err())
 }
 
 func (service *Service) register(ctx context.Context, transaction registration.Tx, email string) (registration.Result, error) {

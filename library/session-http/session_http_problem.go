@@ -2,6 +2,7 @@ package sessionhttp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	httpproblem "github.com/dahl-jar/go-auth/library/internal/http-problem"
@@ -27,18 +28,7 @@ func writeCommitted(writer http.ResponseWriter, body []byte) {
 }
 
 func (handlers *Handlers) report(request *http.Request, route string, err error) {
-	ctx := request.Context()
-	if ctx.Err() != nil {
-		return
-	}
-	handlers.emitFailure(ctx, route, err)
-}
-
-func (handlers *Handlers) reportAlways(request *http.Request, route string, err error) {
-	handlers.emitFailure(context.WithoutCancel(request.Context()), route, err)
-}
-
-func (handlers *Handlers) emitFailure(ctx context.Context, route string, err error) {
+	ctx := context.WithoutCancel(request.Context())
 	handlers.config.Logger.ErrorContext(ctx, "request failed", "route", route)
 	if handlers.config.OnError != nil {
 		handlers.config.OnError(ctx, err)
@@ -46,9 +36,11 @@ func (handlers *Handlers) emitFailure(ctx context.Context, route string, err err
 }
 
 func (handlers *Handlers) fail(writer http.ResponseWriter, request *http.Request, route string, err error) {
-	handlers.report(request, route, err)
-	if request.Context().Err() != nil {
-		return
+	cancelled := request.Context().Err() == context.Canceled
+	if !cancelled || !errors.Is(err, context.Canceled) {
+		handlers.report(request, route, err)
 	}
-	writeProblem(writer, http.StatusInternalServerError, httpproblem.InternalErrorDetail)
+	if !cancelled {
+		writeProblem(writer, http.StatusInternalServerError, httpproblem.InternalErrorDetail)
+	}
 }
