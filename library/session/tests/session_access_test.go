@@ -4,21 +4,25 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	testrows "github.com/dahl-jar/go-auth/library/internal/test-rows"
 	"github.com/dahl-jar/go-auth/library/session/tests/mocks"
 )
 
+const endedSession = "invalid access token: session ended"
+
 func TestShouldLogoutOneSession(t *testing.T) {
-	t.Run("should log the selected logout", func(t *testing.T) {
-		fixture, original := twoSessions(t)
+	t.Run("should end only the selected session", func(t *testing.T) {
+		fixture, original, sibling := twoSessions(t)
 
 		err := fixture.service.Logout(t.Context(), original.RefreshToken)
 
 		testlogs.Must(t, err)
 		fixture.wantEvent(t, "INFO", "logged out", "", 0, original.RefreshToken, testrows.TokenDigest(t, fixture.config.TokenHashKey, original.RefreshToken))
 		fixture.wantSelectedLogout(t, fixture.clock.Now())
+		fixture.wantEndedSessionAccess(t, original, sibling)
 	})
 	t.Run("should ignore repeated logout", func(t *testing.T) {
 		fixture, token, loggedOutAt := afterLogout(t)
@@ -71,13 +75,13 @@ func TestShouldPreserveStoreFailures(t *testing.T) {
 		wantUndefinedColumn(t, grant, err)
 		fixture.wantRows(t, 0)
 	})
-	t.Run("should cancel the version read", func(t *testing.T) {
+	t.Run("should cancel the access check", func(t *testing.T) {
 		fixture, original, ctx := cancelledFixture(t)
 
 		userID, err := fixture.service.CheckAccessToken(ctx, original.AccessToken)
 
 		if userID != 0 || !errors.Is(err, context.Canceled) {
-			t.Errorf("version read: %d %v", userID, err)
+			t.Errorf("access check: %d %v", userID, err)
 		}
 		fixture.wantUnchanged(t, original)
 	})
@@ -97,4 +101,30 @@ func TestShouldPreserveStoreFailures(t *testing.T) {
 		wantCancelled(t, err)
 		fixture.wantUnchanged(t, original)
 	})
+}
+
+func TestShouldRejectAnotherOwnersSession(t *testing.T) {
+	fixture := verifiedFixture(t)
+	other := fixture.other(t)
+	issuer := fixture.config.AccessTokens
+	claims, err := issuer.Parse(other.AccessToken)
+	testlogs.Must(t, err)
+	token, err := issuer.Issue(fixture.userID, fixture.user.CredentialVersion, claims.SessionID)
+	testlogs.Must(t, err)
+
+	userID, err := fixture.service.CheckAccessToken(t.Context(), token)
+
+	wantInvalidAccess(t, userID, err, endedSession)
+}
+
+func TestShouldRejectAccessAtSessionExpiry(t *testing.T) {
+	fixture := verifiedFixture(t)
+	fixture.config.SessionLifetime = time.Second
+	fixture.build(t)
+	original := fixture.startSession(t, ordinary)
+	fixture.clock.Set(original.RefreshExpiresAt)
+
+	userID, err := fixture.service.CheckAccessToken(t.Context(), original.AccessToken)
+
+	wantInvalidAccess(t, userID, err, endedSession)
 }

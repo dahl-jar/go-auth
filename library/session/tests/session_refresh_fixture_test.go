@@ -87,10 +87,7 @@ func twiceRotated(t *testing.T, elapsed time.Duration) (*sessionFixture, session
 func (fixture *sessionFixture) linkSessions(t *testing.T) {
 	t.Helper()
 	records := fixture.wantRows(t, 2)
-	ctx := t.Context()
-	testlogs.Must(t, fixture.config.Store.InTransaction(ctx, func(transaction session.Tx) error {
-		return transaction.MarkRefreshTokenRotated(ctx, records[0].ID, records[1].ID, fixture.clock.Now())
-	}))
+	fixture.exec(t, mocks.LinkSessions, records[0].ID, records[1].ID, fixture.clock.Now())
 }
 
 func rotationChain(t *testing.T, rotations int) (*sessionFixture, session.Grant, session.Grant) {
@@ -125,4 +122,20 @@ func (fixture *sessionFixture) wantActiveToken(t *testing.T, latest session.Gran
 	if !record.active() || record.TokenHash != testrows.TokenDigest(t, fixture.config.TokenHashKey, latest.RefreshToken) {
 		t.Error("changed latest session")
 	}
+}
+
+func (fixture *sessionFixture) freshLogin(t *testing.T) session.Grant {
+	t.Helper()
+	fresh := fixture.startSession(t, ordinary)
+	fixture.logs.Reset()
+	return fresh
+}
+
+func (fixture *sessionFixture) wantLoginPreserved(t *testing.T, original, fresh, grant session.Grant, err error) {
+	t.Helper()
+	wantRefusal(t, grant, err, session.ErrInvalidRefreshToken)
+	fixture.wantEvent(t, "WARN", refreshWarning, "session ended", fixture.userID, fixture.secrets(t, original, fresh)...)
+	fixture.requireLiveAccess(t, fresh.AccessToken)
+	refreshed, err := fixture.service.Refresh(t.Context(), fresh.RefreshToken)
+	fixture.wantGrant(t, refreshed, err)
 }

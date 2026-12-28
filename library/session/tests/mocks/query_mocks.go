@@ -25,3 +25,6 @@ var Rename string
 
 //go:embed queries/unverify.sql
 var Unverify string
+
+//go:embed queries/link_sessions.sql
+var LinkSessions string

@@ -9,7 +9,11 @@ Each service package has `NewService(Config)`, and each config takes a store fro
 
 ## Sessions
 
-`session` issues an access token and a refresh token at login. A session lasts 24 hours, or 30 days when the user asks to be remembered. For 10 seconds after rotation, reusing the old refresh token returns the session's current refresh token if the session is still active. Once those 10 seconds pass, reuse revokes all of the user's sessions.
+`session` issues an access token and a refresh token at login. A session lasts 24 hours, or 30 days when the user asks to be remembered. For 10 seconds after rotation, reusing the old refresh token returns the session's current refresh token if the session is still active. After those 10 seconds, reusing that token revokes all of the user's sessions if that session is still active. However, if that session ended or expired, the service only refuses the token, and the user's other sessions stay active.
+
+Signing out ends the session's refresh token and its access tokens immediately, and an access token also stops working when its session expires. The service checks the session in the database on each request.
+
+For an existing database, stop every running instance, apply [0005_session_id.sql](../library/postgres-store/upgrades/0005_session_id.sql) after earlier upgrades, and start the new version. An old instance that still runs after the upgrade cannot sign users in or replace refresh tokens. After the upgrade, access tokens from an older version get HTTP 401, and a refresh gives a new access token without a new sign-in. An application with its own session store must add the session ID to its rows and write `AccessState` and `IsSessionActive`. An application that calls `Issue` itself must pass the session ID.
 
 `session-http` has the HTTP handlers, and the application chooses the paths:
 

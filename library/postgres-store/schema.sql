@@ -25,10 +25,14 @@ CREATE TABLE refresh_token (
     revoked_at TIMESTAMPTZ,
     replaced_by BIGINT REFERENCES refresh_token(refresh_token_id) ON DELETE NO ACTION,
     persistent BOOLEAN NOT NULL,
+    session_id UUID NOT NULL,
     CONSTRAINT chk_refresh_token_expires_after_issued
         CHECK (expires_at > issued_at)
 );
 
+CREATE INDEX idx_refresh_token_session_id_user_id
+    ON refresh_token (session_id, user_id)
+    WHERE revoked_at IS NULL AND replaced_by IS NULL;
 CREATE INDEX idx_refresh_token_user_active ON refresh_token (user_id)
     WHERE revoked_at IS NULL;
 CREATE INDEX idx_refresh_token_replaced_by ON refresh_token (replaced_by) WHERE replaced_by IS NOT NULL;

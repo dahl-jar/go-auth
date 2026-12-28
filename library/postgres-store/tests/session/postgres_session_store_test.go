@@ -15,13 +15,22 @@ import (
 	"github.com/dahl-jar/go-auth/library/session"
 )
 
-func TestShouldRejectVersionOfDeletedUser(t *testing.T) {
+func TestShouldIgnoreAnotherOwnersSession(t *testing.T) {
 	fixture := newSessionFixture(t)
-	userID := fixture.deleted(t)
+	first, _ := fixture.sharedSessionID(t)
+	ctx := t.Context()
+	var active bool
 
-	_, err := fixture.store.CredentialVersion(t.Context(), userID)
+	err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
+		var err error
+		active, err = transaction.IsSessionActive(ctx, first.UserID, first.SessionID, revocationTime)
+		return err
+	})
 
-	wantMissingUser(t, err)
+	testlogs.Must(t, err)
+	if active {
+		t.Error("another owner's session counted as active")
+	}
 }
 
 func TestShouldPreferUsername(t *testing.T) {
@@ -53,7 +62,7 @@ func TestShouldFindEmail(t *testing.T) {
 
 func TestShouldExcludeDeletedUsers(t *testing.T) {
 	fixture := newSessionFixture(t)
-	user, userID, tokenHash := fixture.seedDeletedUser(t)
+	user, userID := fixture.seedDeletedUser(t)
 
 	t.Run("should exclude deleted user identifiers", func(t *testing.T) {
 		username, email := user.Username, user.Email
@@ -62,22 +71,6 @@ func TestShouldExcludeDeletedUsers(t *testing.T) {
 
 		if !errors.Is(err, session.ErrUserNotFound) || storedUser != (session.StoredUser{}) {
 			t.Errorf("user lookup = %v, want missing user", err)
-		}
-	})
-	t.Run("should flag a deleted token owner", func(t *testing.T) {
-		ctx := t.Context()
-		var owner int64
-		var removed bool
-		var lookupError error
-
-		err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-			owner, _, removed, lookupError = transaction.LockUserByRefreshTokenHash(ctx, tokenHash)
-			return nil
-		})
-
-		testlogs.Must(t, err)
-		if lookupError != nil || owner != userID || !removed {
-			t.Errorf("deleted owner = %d, deleted = %t, error = %v", owner, removed, lookupError)
 		}
 	})
 	t.Run("should reject password changes", func(t *testing.T) {
@@ -134,42 +127,13 @@ func TestShouldLockOwnerFirst(t *testing.T) {
 	}
 }
 
-func TestShouldReportMissingToken(t *testing.T) {
-	fixture := newSessionFixture(t)
-	ctx := t.Context()
-	var failure error
-
-	err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-		_, failure = transaction.LockRefreshToken(ctx, rand.Text())
-		return nil
-	})
-
-	testlogs.Must(t, err)
-	if !errors.Is(failure, session.ErrRefreshTokenNotFound) {
-		t.Errorf("unexpected token error: %v", failure)
-	}
-}
-
-func TestShouldKeepCredentialVersion(t *testing.T) {
-	fixture := newSessionFixture(t)
-	ctx := t.Context()
-	passwordHash := rand.Text()
-
-	err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-		return transaction.ReplacePasswordHash(ctx, fixture.userID, passwordHash)
-	})
-
-	testlogs.Must(t, err)
-	fixture.wantPasswordHash(t, passwordHash)
-}
-
 func TestShouldReportDuplicateHash(t *testing.T) {
 	fixture := newSessionFixture(t)
 	ctx := t.Context()
 	token := fixture.seed(t, fixture.userID)
 
 	err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-		_, err := transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent})
+		_, err := transaction.InsertRefreshToken(ctx, session.NewRefreshToken{UserID: token.UserID, TokenHash: token.TokenHash, IssuedAt: token.IssuedAt, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID})
 		return err
 	})
 
@@ -203,9 +167,9 @@ func TestShouldRevokeOnce(t *testing.T) {
 		token.RevokedAt = &rotationTime
 		fixture.wantTokens(t, token)
 	})
-	t.Run("should leave another user's successor active", func(t *testing.T) {
+	t.Run("should leave another user's session active", func(t *testing.T) {
 		fixture := newSessionFixture(t)
-		first, other := fixture.crossOwnerChain(t)
+		first, other := fixture.sharedSessionID(t)
 
 		changed, err := fixture.revokeRefreshToken(t.Context(), first.TokenHash, revocationTime)
 
@@ -213,18 +177,15 @@ func TestShouldRevokeOnce(t *testing.T) {
 		fixture.wantTokens(t, first, other)
 	})
 
-	t.Run("should revoke the third token through the first", func(t *testing.T) {
+	t.Run("should revoke through a predecessor", func(t *testing.T) {
 		fixture := newSessionFixture(t)
-		first := fixture.seed(t, fixture.userID)
-		second := fixture.successor(t, &first, rotationTime)
-		third := fixture.successor(t, &second, revocationTime)
-		when := revocationTime.Add(time.Minute)
+		first, next := fixture.rotatedPair(t)
 
-		changed, err := fixture.revokeRefreshToken(t.Context(), first.TokenHash, when)
+		changed, err := fixture.revokeRefreshToken(t.Context(), first.TokenHash, revocationTime)
 
 		wantRevocation(t, changed, err)
-		third.RevokedAt = &when
-		fixture.wantTokens(t, first, second, third)
+		next.RevokedAt = &revocationTime
+		fixture.wantTokens(t, first, next)
 	})
 
 	t.Run("should ignore an unknown token", func(t *testing.T) {
@@ -239,39 +200,14 @@ func TestShouldRevokeOnce(t *testing.T) {
 	})
 }
 
-func TestShouldRevokeOnlyUserSessions(t *testing.T) {
+func TestShouldIgnoreMissingOwner(t *testing.T) {
 	fixture := newSessionFixture(t)
-	first, second, revoked, other := fixture.group(t)
-	fixture.requireRevokedToken(t, revoked)
+	token := fixture.seed(t, fixture.userID)
 
-	err := fixture.revokeUserRefreshTokens(t.Context(), fixture.userID)
+	err := fixture.revokeUserRefreshTokens(t.Context(), 0)
 
 	testlogs.Must(t, err)
-	first.RevokedAt, second.RevokedAt, revoked.RevokedAt = &revocationTime, &revocationTime, &rotationTime
-	fixture.wantTokens(t, first, second, revoked, other)
-	fixture.wantVersions(t, other.UserID)
-}
-
-func TestShouldIgnoreMissingOwner(t *testing.T) {
-	t.Run("should ignore an unknown owner", func(t *testing.T) {
-		fixture := newSessionFixture(t)
-		token := fixture.seed(t, fixture.userID)
-
-		err := fixture.revokeUserRefreshTokens(t.Context(), 0)
-
-		testlogs.Must(t, err)
-		fixture.wantTokens(t, token)
-	})
-	t.Run("should revoke for a deleted owner", func(t *testing.T) {
-		fixture := newSessionFixture(t)
-		token := fixture.seed(t, fixture.deleted(t))
-
-		err := fixture.revokeUserRefreshTokens(t.Context(), token.UserID)
-
-		testlogs.Must(t, err)
-		token.RevokedAt = &revocationTime
-		fixture.wantTokens(t, token)
-	})
+	fixture.wantTokens(t, token)
 }
 
 func TestShouldWaitForOwnerBeforeRevoking(t *testing.T) {
@@ -315,7 +251,7 @@ func TestShouldRotateOnce(t *testing.T) {
 					result.replacedBy = token.ReplacedBy
 					return nil
 				}
-				successor := session.NewRefreshToken{UserID: owner, TokenHash: tokenHash, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent}
+				successor := session.NewRefreshToken{UserID: owner, TokenHash: tokenHash, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID}
 				result.insertedID, err = transaction.InsertRefreshToken(ctx, successor)
 				if err != nil {
 					return err

@@ -21,6 +21,7 @@ type StoredRefreshToken struct {
 	RevokedAt  *time.Time
 	ReplacedBy *int64
 	Persistent bool
+	SessionID  string
 }
 
 type NewRefreshToken struct {
@@ -29,18 +30,20 @@ type NewRefreshToken struct {
 	IssuedAt   time.Time
 	ExpiresAt  time.Time
 	Persistent bool
+	SessionID  string
 }
 
 type Store interface {
 	UserByIdentifier(ctx context.Context, username, email string) (StoredUser, error)
 	InTransaction(ctx context.Context, work func(transaction Tx) error) error
-	CredentialVersion(ctx context.Context, userID int64) (int, error)
+	AccessState(ctx context.Context, userID int64, sessionID string, now time.Time) (version int, active bool, err error)
 }
 
 type Tx interface {
 	LockUserByIdentifier(ctx context.Context, username, email string) (StoredUser, error)
 	LockUserByRefreshTokenHash(ctx context.Context, tokenHash string) (userID int64, credentialVersion int, deleted bool, err error)
 	LockRefreshToken(ctx context.Context, tokenHash string) (StoredRefreshToken, error)
+	IsSessionActive(ctx context.Context, userID int64, sessionID string, now time.Time) (bool, error)
 	InsertRefreshToken(ctx context.Context, token NewRefreshToken) (int64, error)
 	MarkRefreshTokenRotated(ctx context.Context, tokenID, replacementID int64, rotatedAt time.Time) error
 	RevokeRefreshToken(ctx context.Context, tokenHash string, revokedAt time.Time) (bool, error)
