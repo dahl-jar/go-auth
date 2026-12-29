@@ -58,18 +58,32 @@ func TestShouldRotateSessionCookies(t *testing.T) {
 	wantRotation(t, first, next)
 }
 
-func TestShouldHideLoginFailureReason(t *testing.T) {
+func TestShouldHideAccountStatusForWrongPasswords(t *testing.T) {
 	fixture, _, verifiedUser := verifiedFixture(t)
 	_, unverifiedUser := fixture.seed(t, testsetup.UnverifiedUser)
+	verifiedUser.Password = rand.Text()
+	unverifiedUser.Password = verifiedUser.Password
 	unknownUser := verifiedUser
 	unknownUser.Identifier = rand.Text()
 
 	unknownResponse := fixture.attemptLogin(t, unknownUser)
+	verifiedResponse := fixture.attemptLogin(t, verifiedUser)
 	unverifiedResponse := fixture.attemptLogin(t, unverifiedUser)
 
 	wantProblem(t, unknownResponse, http.StatusUnauthorized, invalid, nil)
-	wantProblem(t, unverifiedResponse, http.StatusUnauthorized, invalid, nil)
+	wantSameResponse(t, verifiedResponse, unknownResponse)
 	wantSameResponse(t, unverifiedResponse, unknownResponse)
+	fixture.wantQuiet(t)
+	fixture.wantNoSessions(t)
+}
+
+func TestShouldRequestEmailVerificationAtLogin(t *testing.T) {
+	fixture := newFixture(t, sessionhttp.Config{})
+	_, input := fixture.seed(t, testsetup.UnverifiedUser)
+
+	response := fixture.attemptLogin(t, input)
+
+	wantProblem(t, response, http.StatusForbidden, "Verify your email to log in", nil)
 	fixture.wantQuiet(t)
 	fixture.wantNoSessions(t)
 }
@@ -339,7 +353,7 @@ func TestShouldLeaveOtherRoutesUnlimited(t *testing.T) {
 	loggedOut := serveRequest(handlers.Logout(), logoutRequest)
 
 	if registered.status != http.StatusNoContent || accessed.status != http.StatusNoContent {
-		t.Fatalf("signup %d, protected %d; want 204", registered.status, accessed.status)
+		t.Fatalf("signup %d, protected %d, want 204", registered.status, accessed.status)
 	}
 	wantGrant(t, renewed, userID)
 	rotatedAccess, rotatedRefresh := wantCookies(t, renewed, sessionhttp.Config{}, time.Time{})

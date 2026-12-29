@@ -35,6 +35,8 @@ mux.Handle("/logout-all", handlers.LogoutAll())
 mux.Handle("/me", handlers.RequireUser(http.HandlerFunc(currentUser)))
 ```
 
+When the password matches and the user still needs to verify their email, `handlers.Login()` returns HTTP 403 with the detail `Verify your email to log in`. The user must complete verification before they can sign in.
+
 `OnError` in `session-http` and `rate-limit` gets a context that keeps the request's values and has no cancellation or deadline, meaning database work in it needs its own time limit. Both packages also report an error after the client disconnected, unless the error is the cancelled request itself.
 
 ## Accounts

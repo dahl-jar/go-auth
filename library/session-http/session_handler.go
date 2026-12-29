@@ -10,11 +10,12 @@ import (
 )
 
 const (
-	maxLogoutTokens    = 8
-	loginRoute         = "login"
-	refreshRoute       = "refresh"
-	logoutAllRoute     = "logout_all"
-	invalidGrantDetail = "Invalid credentials"
+	maxLogoutTokens       = 8
+	loginRoute            = "login"
+	refreshRoute          = "refresh"
+	logoutAllRoute        = "logout_all"
+	invalidGrantDetail    = "Invalid credentials"
+	unverifiedEmailDetail = "Verify your email to log in"
 )
 
 func (handlers *Handlers) Login() http.Handler {
@@ -25,8 +26,12 @@ func (handlers *Handlers) Login() http.Handler {
 			return
 		}
 		grant, err := handlers.config.Sessions.Login(request.Context(), input)
-		if errors.Is(err, session.ErrInvalidCredentials) || errors.Is(err, session.ErrEmailNotVerified) {
+		if errors.Is(err, session.ErrInvalidCredentials) {
 			writeProblem(writer, http.StatusUnauthorized, invalidGrantDetail)
+			return
+		}
+		if errors.Is(err, session.ErrEmailNotVerified) {
+			writeProblem(writer, http.StatusForbidden, unverifiedEmailDetail)
 			return
 		}
 		if err != nil {

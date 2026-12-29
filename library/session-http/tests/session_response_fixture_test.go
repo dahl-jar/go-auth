@@ -261,7 +261,7 @@ func headerBytes(t *testing.T, got response) []byte {
 
 func wantSameResponse(t *testing.T, got, want response) {
 	t.Helper()
-	if !bytes.Equal(headerBytes(t, got), headerBytes(t, want)) || !bytes.Equal(got.body, want.body) {
+	if got.status != want.status || !bytes.Equal(headerBytes(t, got), headerBytes(t, want)) || !bytes.Equal(got.body, want.body) {
 		t.Fatal("login responses differ")
 	}
 }
