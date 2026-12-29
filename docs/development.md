@@ -7,7 +7,7 @@ export TEST_DATABASE_URL='postgres://auth@localhost:54329/auth?sslmode=disable'
 podman compose -f docker/compose.yaml up -d --wait postgres
 ```
 
-To run the checks from `library/` before a pull request, run:
+Before a pull request, run the checks in `library/` and in `service/`:
 
 ```sh
 go mod tidy -diff

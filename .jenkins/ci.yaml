@@ -1,5 +1,8 @@
 kind: go
-folder: library
+folders:
+  - library
+  - service
+program: service/cmd/login-service
 
 'on':
   push:
