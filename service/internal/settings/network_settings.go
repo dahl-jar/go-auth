@@ -13,6 +13,8 @@ const (
 	forwardedHeader = "X-Forwarded-For"
 	defaultListen   = ":8080"
 	defaultMetrics  = ":9464"
+	httpPort        = ":80"
+	httpsPort       = ":443"
 	maxLabel        = 63
 	maxHost         = 253
 )
@@ -85,8 +87,22 @@ func (reader *reader) origins() []string {
 			reader.problem("FRONTEND_ORIGINS must be a comma-separated list of HTTP or HTTPS origins")
 			return nil
 		}
+		if !sentByBrowsers(origins[i]) {
+			reader.problem("FRONTEND_ORIGINS must use lowercase hosts without a default port")
+			return nil
+		}
 	}
 	return origins
+}
+
+func sentByBrowsers(origin string) bool {
+	if strings.HasPrefix(origin, "http://") && strings.HasSuffix(origin, httpPort) {
+		return false
+	}
+	if strings.HasPrefix(origin, "https://") && strings.HasSuffix(origin, httpsPort) {
+		return false
+	}
+	return origin == strings.ToLower(origin)
 }
 
 func (reader *reader) proxies() []netip.Prefix {

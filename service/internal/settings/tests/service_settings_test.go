@@ -38,6 +38,8 @@ func TestShouldListAllInvalidSettings(t *testing.T) {
 		}, "FRONTEND_ORIGINS must be a comma-separated list of HTTP or HTTPS origins; " +
 			"ROUTE_PREFIX must be an absolute path without a trailing slash; " +
 			"TRUSTED_PROXIES must be a comma-separated list of CIDR ranges; VISITOR_ADDRESS_HEADER must be an HTTP header name"},
+		{"should reject an origin with its default port", map[string]string{"FRONTEND_ORIGINS": "https://example.test:443"}, "FRONTEND_ORIGINS must use lowercase hosts without a default port"},
+		{"should reject an origin with uppercase letters", map[string]string{"FRONTEND_ORIGINS": "https://Example.test"}, "FRONTEND_ORIGINS must use lowercase hosts without a default port"},
 		{"should reject shared metrics and login address", map[string]string{"METRICS_ADDRESS": ":8080"}, "METRICS_ADDRESS must differ from LISTEN_ADDRESS"},
 		{"should reject blank options", map[string]string{"DB_PORT": " ", "SESSION_LIFETIME": "", "PASSWORD_HASH": "", "LISTEN_ADDRESS": ""}, "DB_PORT must not be empty; SESSION_LIFETIME must not be empty; PASSWORD_HASH must not be empty; LISTEN_ADDRESS must not be empty"},
 	} {
