@@ -80,3 +80,11 @@ The services queue mail in the `outbox` table. To send it, start `outbox.NewRela
 ## Cleanup
 
 Schedule `PurgeExpired(ctx)` of the verification, reset and rate-limit services and `PurgeDeleted(ctx)` of the deletion service.
+
+## Login service
+
+`service/` runs login, refresh, logout and `/me` as one program. Its settings are environment variables, listed in [service_settings.go](../service/internal/settings/service_settings.go), and it names each one that is missing:
+
+```sh
+cd service && go run ./cmd/login-service
+```
