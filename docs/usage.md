@@ -39,6 +39,6 @@ mux.Handle("/me", handlers.RequireUser(currentUser))
 
 For signup, password and account deletion routes, call the services in `registration` and `credentials`, and wrap each handler with `limits.Limit` after the origin and method checks. These services queue their mail, which `outbox.NewRelay` sends after the application calls `Run(ctx)`.
 
-Signup and password reset requests must give the client the same answer whether or not the account exists, because an error from these services can reveal it. Log the error on the server.
+Give the client the same answer to a signup or password reset whether or not the account exists, because an error can reveal it. Log the error on the server.
 
 Schedule the `PurgeExpired` and `PurgeDeleted` calls of the services, otherwise expired rows stay in the database.
