@@ -68,7 +68,7 @@ func readProfile(t *testing.T, pool *pgxpool.Pool, identifier int64) (*httptest.
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	userID := func(context.Context) (int64, bool) { return identifier, true }
 	answer := httptest.NewRecorder()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/me", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/profile", nil)
 	profile.NewHandler(pool, userID, logger).ServeHTTP(answer, request)
 	return answer, logs.Bytes()
 }

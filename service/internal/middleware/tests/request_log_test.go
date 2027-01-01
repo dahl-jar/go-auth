@@ -100,7 +100,7 @@ func TestShouldTraceFailedRequests(t *testing.T) {
 
 func TestShouldHidePanicDetails(t *testing.T) {
 	var fixture traceFixture
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/me", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/profile", nil)
 	request.Header.Set("Origin", frontend)
 	endpoint := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Set-Cookie", privateValue)
@@ -134,7 +134,7 @@ func TestShouldHidePanicDetails(t *testing.T) {
 
 func TestShouldKeepCommittedAnswers(t *testing.T) {
 	var fixture traceFixture
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/me", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/profile", nil)
 	endpoint := http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusAccepted)
 		writer.Write([]byte("accepted"))
