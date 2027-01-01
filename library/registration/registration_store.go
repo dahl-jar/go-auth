@@ -20,6 +20,7 @@ type StoredVerification struct {
 }
 
 type Tx interface {
+	TakeSignupMailToken(ctx context.Context, digest string, now time.Time) (bool, error)
 	LockEmail(ctx context.Context, email string) (*StoredUser, error)
 	LastVerificationAt(ctx context.Context, email string) (*time.Time, error)
 	InsertVerification(ctx context.Context, email, digest string, issuedAt, expiresAt time.Time) error

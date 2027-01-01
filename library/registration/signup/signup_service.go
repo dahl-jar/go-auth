@@ -95,6 +95,13 @@ func (service *Service) register(ctx context.Context, transaction registration.T
 	if !due(lastIssuedAt, service.config.LinkCooldown, now) {
 		return registration.Result{Outcome: "cooldown"}, nil
 	}
+	allowed, err := transaction.TakeSignupMailToken(ctx, service.tokens.Digest(email), now)
+	if err != nil {
+		return registration.Result{}, err
+	}
+	if !allowed {
+		return registration.Result{Outcome: "daily_limit"}, nil
+	}
 	return registration.Result{Outcome: "link_queued"}, service.issue(ctx, transaction, email, now)
 }
 

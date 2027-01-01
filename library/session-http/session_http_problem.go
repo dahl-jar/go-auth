@@ -12,16 +12,7 @@ const (
 	sessionCachePolicy = "no-store"
 	contentTypeHeader  = "Content-Type"
 	cacheControlHeader = "Cache-Control"
-	challengeHeader    = "WWW-Authenticate"
-	sessionChallenge   = "Session"
 )
-
-func writeProblem(writer http.ResponseWriter, status int, detail string) {
-	if status == http.StatusUnauthorized {
-		writer.Header().Set(challengeHeader, sessionChallenge)
-	}
-	httpproblem.Write(writer, status, detail)
-}
 
 func writeCommitted(writer http.ResponseWriter, body []byte) {
 	_, _ = writer.Write(body)
@@ -41,6 +32,6 @@ func (handlers *Handlers) fail(writer http.ResponseWriter, request *http.Request
 		handlers.report(request, route, err)
 	}
 	if !cancelled {
-		writeProblem(writer, http.StatusInternalServerError, httpproblem.InternalErrorDetail)
+		httpproblem.Write(writer, http.StatusInternalServerError, httpproblem.InternalErrorDetail)
 	}
 }

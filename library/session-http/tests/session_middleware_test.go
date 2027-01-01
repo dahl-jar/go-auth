@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"testing"
 
+	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
 
@@ -23,8 +24,7 @@ func TestShouldPassVerifiedUserID(t *testing.T) {
 
 	served := serveRequest(handlers.RequireUser(next), request)
 
-	wantUserPassed(t, served, next, userID, parentValue)
-	wantNoUser(t, request)
+	wantUserPassed(t, served, request, next, userID, parentValue)
 }
 
 func TestShouldDenyInvalidAccess(t *testing.T) {
@@ -37,17 +37,19 @@ func TestShouldDenyInvalidAccess(t *testing.T) {
 }
 
 func TestShouldRejectDuplicateAccessCookies(t *testing.T) {
-	config := sessionhttp.Config{AccessCookieName: "sid"}
-	fixture := newFixture(t, config)
-	first, second := fixture.twoUsers(t, config)
-	request := fixture.withCookie(t, protectedPath, config.AccessCookieName, first.tokens.access)
-	request.AddCookie(&http.Cookie{Name: config.AccessCookieName, Value: second.tokens.access})
+	fixture := newFixture(t, sessionhttp.Config{AccessCookieName: "sid"})
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
+	first := fixture.sessionWithCookies(t, userID, input)
+	otherID, other := fixture.otherSession(t)
+	request := fixture.withCookie(t, protectedPath, "sid", first.access)
+	request.AddCookie(&http.Cookie{Name: "sid", Value: other.access})
 	fixture.resetReports()
 
 	denied := serveRequest(fixture.routes, request)
 
 	fixture.wantRefusal(t, denied, invalidAccess)
-	fixture.wantBothRenewable(t, config, first, second)
+	fixture.wantRenewable(t, first.refreshToken, userID)
+	fixture.wantRenewable(t, other.refreshToken, otherID)
 }
 
 func TestShouldRejectCrossSiteRequests(t *testing.T) {
@@ -58,13 +60,20 @@ func TestShouldRejectCrossSiteRequests(t *testing.T) {
 
 			denied := serveRequest(fixture.routes, request)
 
-			fixture.wantCrossSiteDenied(t, denied)
+			wantProblem(t, denied, http.StatusForbidden, "Cross-origin request refused", nil)
+			fixture.wantQuiet(t)
+			if fixture.calls.Load() != 0 {
+				t.Fatal("cross-site request reached protected code")
+			}
 		})
 	}
 }
 
 func TestShouldAllowTrustedOrigins(t *testing.T) {
-	fixture, userID, input := trustedOriginFixture(t)
+	origins := []string{trusted}
+	fixture := newFixture(t, sessionhttp.Config{TrustedOrigins: origins})
+	origins[0] = ""
+	userID, input := fixture.seed(t, testsetup.VerifiedUser)
 	loginRequest := fixture.trustedRequest(t, loginPath, credentials(t, input))
 	protectedRequest := fixture.trustedRequest(t, protectedPath, "")
 

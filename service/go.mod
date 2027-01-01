@@ -6,6 +6,7 @@ require (
 	github.com/dahl-jar/go-auth/library v0.0.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/prometheus/client_golang v1.25.0
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261216131220-24b868333c62
 )
 
 require (

@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
@@ -19,6 +20,14 @@ var takeRateLimitToken string
 
 //go:embed queries/rate-limit/delete_full_buckets.sql
 var deleteFullBuckets string
+
+func takeMailToken(ctx context.Context, transaction pgx.Tx, key string, now time.Time) (bool, error) {
+	const capacity = 5
+	const refillPeriod = 24 * time.Hour
+	var wait int64
+	err := transaction.QueryRow(ctx, takeRateLimitToken, key, capacity, 1, refillPeriod.Nanoseconds(), now).Scan(&wait)
+	return wait == 0, err
+}
 
 func NewRateLimitStore(pool *pgxpool.Pool) *RateLimitStore {
 	return &RateLimitStore{pool: pool}

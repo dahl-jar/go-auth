@@ -95,3 +95,10 @@ func isCommon(password string) bool {
 	}
 	return false
 }
+
+func (policy *Policy) MinLength() int {
+	if policy == nil {
+		return 0
+	}
+	return policy.config.MinLength
+}

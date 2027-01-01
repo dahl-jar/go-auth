@@ -1,20 +1,13 @@
 package sessionhttp
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"io"
-	"mime"
 	"net/http"
-	"os"
 	"strings"
 
+	httpproblem "github.com/dahl-jar/go-auth/library/internal/http-problem"
+	httprequest "github.com/dahl-jar/go-auth/library/internal/http-request"
 	"github.com/dahl-jar/go-auth/library/session"
 )
-
-const jsonMediaType = "application/json"
 
 type loginRequest struct {
 	Identifier string `json:"identifier"`
@@ -22,63 +15,31 @@ type loginRequest struct {
 	Remember   bool   `json:"remember"`
 }
 
-func requireJSONPost(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPost {
-			writer.Header().Set("Allow", http.MethodPost)
-			writeProblem(writer, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		if !requireJSON(writer, request) {
-			return
-		}
-		next.ServeHTTP(writer, request)
-	})
+func (handlers *Handlers) JSON(method string, next http.Handler) http.Handler {
+	handlers.requireBuilt()
+	if next == nil {
+		panic("sessionhttp: nil next handler")
+	}
+	return handlers.guard(httprequest.RequireJSON(method, next))
 }
 
-func requireJSON(writer http.ResponseWriter, request *http.Request) bool {
-	mediaType, _, err := mime.ParseMediaType(request.Header.Get(contentTypeHeader))
-	if err != nil || mediaType != jsonMediaType {
-		writeProblem(writer, http.StatusUnsupportedMediaType, "Unsupported media type")
-		return false
-	}
-	return true
+func (handlers *Handlers) BodyLimit() int64 {
+	handlers.requireBuilt()
+	return handlers.config.MaxBodyBytes
 }
 
 func (handlers *Handlers) readLogin(writer http.ResponseWriter, request *http.Request) (session.LoginInput, bool) {
-	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, handlers.config.MaxBodyBytes))
-	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		writeProblem(writer, http.StatusRequestEntityTooLarge, "Request body too large")
-		return session.LoginInput{}, false
-	}
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		writeProblem(writer, http.StatusRequestTimeout, "Request body timed out")
-		return session.LoginInput{}, false
-	}
-	if err != nil {
-		if request.Context().Err() != context.Canceled {
-			handlers.fail(writer, request, loginRoute, err)
-		}
-		return session.LoginInput{}, false
-	}
-	input, ok := decodeLogin(body)
-	if !ok {
-		writeProblem(writer, http.StatusBadRequest, "Malformed request body")
-	}
-	return input, ok
-}
-
-func decodeLogin(body []byte) (session.LoginInput, bool) {
 	var login loginRequest
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&login); err != nil {
+	ok, err := httprequest.ReadJSON(writer, request, handlers.BodyLimit(), &login)
+	if err != nil {
+		handlers.fail(writer, request, loginRoute, err)
 		return session.LoginInput{}, false
 	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+	if !ok {
 		return session.LoginInput{}, false
 	}
 	if strings.TrimSpace(login.Identifier) == "" || login.Password == "" {
+		httpproblem.Write(writer, http.StatusBadRequest, "Malformed request body")
 		return session.LoginInput{}, false
 	}
 	return session.LoginInput{

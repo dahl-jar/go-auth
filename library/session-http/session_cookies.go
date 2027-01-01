@@ -34,10 +34,20 @@ func (handlers *Handlers) setCookies(writer http.ResponseWriter, grant session.G
 	http.SetCookie(writer, refresh)
 }
 
-func (handlers *Handlers) clearCookies(writer http.ResponseWriter) {
+func (handlers *Handlers) ClearCookies(writer http.ResponseWriter) {
+	handlers.requireBuilt()
 	access, refresh := handlers.cookies()
 	access.MaxAge = deleteCookieAge
 	refresh.MaxAge = deleteCookieAge
 	http.SetCookie(writer, access)
 	http.SetCookie(writer, refresh)
+}
+
+func (handlers *Handlers) RefreshToken(request *http.Request) (string, bool) {
+	handlers.requireBuilt()
+	cookies := request.CookiesNamed(handlers.config.RefreshCookieName)
+	if len(cookies) != 1 {
+		return "", false
+	}
+	return cookies[0].Value, true
 }

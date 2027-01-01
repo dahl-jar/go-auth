@@ -10,6 +10,8 @@ import (
 	"time"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	accounthttp "github.com/dahl-jar/go-auth/library/account-http"
+	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/dahl-jar/go-auth/library/password"
 	postgresstore "github.com/dahl-jar/go-auth/library/postgres-store"
 	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
@@ -17,6 +19,7 @@ import (
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	accountmail "github.com/dahl-jar/go-auth/service/internal/account-mail"
 	"github.com/dahl-jar/go-auth/service/internal/middleware"
 	"github.com/dahl-jar/go-auth/service/internal/profile"
 	"github.com/dahl-jar/go-auth/service/internal/settings"
@@ -28,9 +31,13 @@ const (
 	configurationError = "cannot configure login service: %w"
 )
 
-func New(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Server, error) {
+func New(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger, transport http.RoundTripper, interval time.Duration) (*Server, error) {
 	logger = slog.New(requestLog{logger.Handler()})
-	service, err := sessions(config, pool, logger)
+	passwords, err := password.NewHasher(password.Config{MaxConcurrentHashes: config.PasswordChecksAtOnce, WriteBcrypt: config.PasswordHash == "bcrypt"})
+	if err != nil {
+		return nil, fmt.Errorf(configurationError, err)
+	}
+	service, err := sessions(config, pool, logger, passwords)
 	if err != nil {
 		return nil, fmt.Errorf(configurationError, err)
 	}
@@ -45,16 +52,26 @@ func New(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger) (*Serv
 	if err != nil {
 		return nil, fmt.Errorf(configurationError, err)
 	}
-	private, observe := metrics()
-	application := routes(config, pool, handlers, logger, observe)
-	return &Server{application: httpServer(application), metrics: httpServer(private), limiter: limiter, logger: logger, cleanupEvery: cleanupInterval}, nil
+	accountHandlers, jobs, err := accounts(config, pool, passwords, handlers, limiter, logger)
+	if err != nil {
+		return nil, fmt.Errorf(configurationError, err)
+	}
+	private, observe, failed := metrics()
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		Store: postgresstore.NewOutboxStore(pool), Publisher: accountmail.New(config, logger, transport, failed),
+		TokenSealKeys: [][]byte{config.TokenSealKey}, Logger: logger, PublishTimeout: accountmail.PublishTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf(configurationError, err)
+	}
+	if interval <= 0 {
+		interval = cleanupInterval
+	}
+	application := routes(config, pool, handlers, accountHandlers, logger, observe)
+	return &Server{application: httpServer(application), metrics: httpServer(private), jobs: jobs, relay: relay, logger: logger, cleanupEvery: interval}, nil
 }
 
-func sessions(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger) (*session.Service, error) {
-	passwords, err := password.NewHasher(password.Config{MaxConcurrentHashes: config.PasswordChecksAtOnce, WriteBcrypt: config.PasswordHash == "bcrypt"})
-	if err != nil {
-		return nil, err
-	}
+func sessions(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger, passwords *password.Hasher) (*session.Service, error) {
 	issuer, err := accesstoken.NewIssuer(accesstoken.Config{Secret: config.JWTSecret, Issuer: config.JWTIssuer, Audience: config.JWTAudience, Lifetime: config.AccessTokenLifetime})
 	if err != nil {
 		return nil, err
@@ -73,12 +90,18 @@ func limits(config settings.Config, pool *pgxpool.Pool, logger *slog.Logger) (*r
 	return ratelimit.NewService(options)
 }
 
-func routes(config settings.Config, pool *pgxpool.Pool, handlers *sessionhttp.Handlers, logger *slog.Logger, observe func(string, string, int, time.Duration)) http.Handler {
+func routes(config settings.Config, pool *pgxpool.Pool, handlers *sessionhttp.Handlers, accounts *accounthttp.Handlers, logger *slog.Logger, observe func(string, string, int, time.Duration)) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "login"), handlers.Login())
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "refresh"), handlers.Refresh())
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "logout"), handlers.Logout())
 	mux.Handle("GET "+path.Join(config.RoutePrefix, "profile"), handlers.RequireUser(profile.NewHandler(pool, sessionhttp.UserID, logger)))
+	mux.Handle(path.Join(config.RoutePrefix, "register"), accounts.Register())
+	mux.Handle(path.Join(config.RoutePrefix, "verify-email"), accounts.VerifyEmail())
+	mux.Handle(path.Join(config.RoutePrefix, "forgot-password"), accounts.ForgotPassword())
+	mux.Handle(path.Join(config.RoutePrefix, "reset-password"), accounts.ResetPassword())
+	mux.Handle(path.Join(config.RoutePrefix, "password"), accounts.ChangePassword())
+	mux.Handle(path.Join(config.RoutePrefix, "profile"), accounts.DeleteProfile())
 	mux.Handle("GET /readyz", ready(pool))
 	mux.HandleFunc("GET /healthz", func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) })
 	handler := middleware.VisitorAddress(config.TrustedProxies, config.VisitorAddressHeader)(mux)

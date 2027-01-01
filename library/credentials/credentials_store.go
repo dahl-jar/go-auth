@@ -23,6 +23,7 @@ type StoredResetToken struct {
 }
 
 type Tx interface {
+	TakeResetMailToken(ctx context.Context, userID int64, now time.Time) (bool, error)
 	LockUserByEmail(ctx context.Context, email string) (*StoredUser, error)
 	LockUserByID(ctx context.Context, userID int64) (*StoredUser, error)
 	LastResetAt(ctx context.Context, userID int64) (*time.Time, error)

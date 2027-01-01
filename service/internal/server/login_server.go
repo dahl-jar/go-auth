@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"time"
 
-	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
+	"github.com/dahl-jar/go-auth/library/outbox"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dahl-jar/go-auth/service/internal/settings"
@@ -22,6 +22,7 @@ import (
 const (
 	startTimeout    = 10 * time.Second
 	drainTimeout    = 20 * time.Second
+	batchTimeout    = 5 * time.Second
 	cleanupInterval = time.Hour
 	readTimeout     = 6 * time.Second
 	headerTimeout   = 2 * time.Second
@@ -32,7 +33,8 @@ const (
 
 type Server struct {
 	application, metrics *http.Server
-	limiter              *ratelimit.Service
+	jobs                 []cleanupJob
+	relay                *outbox.Relay
 	logger               *slog.Logger
 	cleanupEvery         time.Duration
 }
@@ -68,21 +70,34 @@ func httpServer(handler http.Handler) *http.Server {
 	}
 }
 
-func serve(port *http.Server, listener net.Listener, name string) <-chan error {
+func startTask(run func() error) <-chan error {
 	result := make(chan error, 1)
 	go func() {
 		defer close(result)
-		if err := port.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-			result <- errors.New(name + " server stopped")
-		}
+		result <- run()
 	}()
 	return result
 }
 
+func serve(port *http.Server, listener net.Listener, name string) <-chan error {
+	return startTask(func() error {
+		if err := port.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			return errors.New(name + " server stopped")
+		}
+		return nil
+	})
+}
+
 func (server *Server) Serve(ctx context.Context, app, metrics net.Listener) error {
-	worker, stop := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	go func() { defer close(done); server.cleanup(worker) }()
+	worker, stop := context.WithCancel(ctx)
+	cleanupDone := startTask(func() error { server.cleanup(worker); return nil })
+	relayDone := startTask(func() error {
+		err := server.relay.Run(worker)
+		if worker.Err() != nil && errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	})
 	applicationDone := serve(server.application, app, "application")
 	metricsDone := serve(server.metrics, metrics, "metrics")
 	var failure error
@@ -90,24 +105,33 @@ func (server *Server) Serve(ctx context.Context, app, metrics net.Listener) erro
 	case <-ctx.Done():
 	case failure = <-applicationDone:
 	case failure = <-metricsDone:
+	case failure = <-relayDone:
 	}
 	stop()
-	shutdownErr := server.shutdown(ctx)
-	applicationErr, metricsErr := <-applicationDone, <-metricsDone
-	<-done
-	return errors.Join(failure, shutdownErr, applicationErr, metricsErr)
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
+	defer cancel()
+	shutdownDone := startTask(func() error { return server.shutdown(drain) })
+	for _, done := range []<-chan error{shutdownDone, applicationDone, metricsDone, relayDone, cleanupDone} {
+		select {
+		case err := <-done:
+			if done == shutdownDone && err != nil {
+				return errors.Join(failure, err, server.forceClose())
+			}
+			failure = errors.Join(failure, err)
+		case <-drain.Done():
+			return errors.Join(failure, server.forceClose())
+		}
+	}
+	return failure
 }
 
 func (server *Server) shutdown(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
-	defer cancel()
-	result := make(chan error, 1)
-	go func() { result <- server.metrics.Shutdown(ctx) }()
+	metricsDone := startTask(func() error { return server.metrics.Shutdown(ctx) })
 	applicationErr := server.application.Shutdown(ctx)
-	metricsErr := <-result
-	if applicationErr == nil && metricsErr == nil {
-		return nil
-	}
+	return errors.Join(applicationErr, <-metricsDone)
+}
+
+func (server *Server) forceClose() error {
 	_ = server.application.Close()
 	_ = server.metrics.Close()
 	return errors.New("shutdown incomplete")
@@ -127,11 +151,22 @@ func (server *Server) cleanup(ctx context.Context) {
 }
 
 func (server *Server) purge(ctx context.Context) {
+	for _, job := range server.jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		server.runJob(ctx, job)
+	}
+}
+
+func (server *Server) runJob(ctx context.Context, job cleanupJob) {
 	for ctx.Err() == nil {
-		count, err := server.limiter.PurgeExpired(ctx)
+		batch, cancel := context.WithTimeout(ctx, batchTimeout)
+		count, err := job.run(batch)
+		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
-				server.logger.ErrorContext(ctx, "rate limit cleanup failed", "error", err)
+				server.logger.ErrorContext(ctx, "cleanup failed", "job", job.name, "error", err)
 			}
 			return
 		}

@@ -105,6 +105,13 @@ func (service *Service) request(ctx context.Context, transaction credentials.Tx,
 	if last != nil && now.Before(last.Add(service.config.RequestCooldown)) {
 		return credentials.Result{UserID: user.ID, Outcome: "cooldown"}, nil
 	}
+	allowed, err := transaction.TakeResetMailToken(ctx, user.ID, now)
+	if err != nil {
+		return credentials.Result{}, err
+	}
+	if !allowed {
+		return credentials.Result{UserID: user.ID, Outcome: "daily_limit"}, nil
+	}
 	return credentials.Result{UserID: user.ID, Outcome: "reset_queued"}, service.issue(ctx, transaction, *user, now)
 }
 

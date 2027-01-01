@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	_ "golang.org/x/crypto/x509roots/fallback"
 
 	"github.com/dahl-jar/go-auth/service/internal/server"
 	"github.com/dahl-jar/go-auth/service/internal/settings"
@@ -35,7 +36,7 @@ func run() int {
 		return 1
 	}
 	status := 0
-	service, err := server.New(config, pool, logger)
+	service, err := server.New(config, pool, logger, nil, 0)
 	if err == nil {
 		err = listen(ctx, config, service)
 	}

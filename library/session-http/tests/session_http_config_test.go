@@ -1,11 +1,14 @@
 package sessionhttptests
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	testlogs "github.com/dahl-jar/go-auth/library/internal/test-logs"
 	"github.com/dahl-jar/go-auth/library/session"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
@@ -46,7 +49,8 @@ func TestShouldRejectInvalidSettings(t *testing.T) {
 }
 
 func TestShouldUseSessionDefaults(t *testing.T) {
-	logs := captureDefaultLogs(t)
+	var logs bytes.Buffer
+	testlogs.SetDefaultLogger(t, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	handlers := defaultHandlers(t)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 
@@ -86,4 +90,17 @@ func TestShouldPanicForNilNextHandler(t *testing.T) {
 	panicValue := mountPanic(func() http.Handler { return handlers.RequireUser(nil) })
 
 	wantMountPanic(t, panicValue, want)
+}
+
+func defaultHandlers(t *testing.T) *sessionhttp.Handlers {
+	t.Helper()
+	handlers, err := sessionhttp.NewHandlers(sessionhttp.Config{Sessions: new(session.Service), RefreshPath: refreshPath})
+	must(t, err)
+	return handlers
+}
+
+func mountPanic(mount func() http.Handler) (value any) {
+	defer func() { value = recover() }()
+	mount()
+	return nil
 }

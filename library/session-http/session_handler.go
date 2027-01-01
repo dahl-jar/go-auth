@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"slices"
 
+	httpproblem "github.com/dahl-jar/go-auth/library/internal/http-problem"
 	"github.com/dahl-jar/go-auth/library/session"
 )
 
 const (
+	jsonMediaType         = "application/json"
 	maxLogoutTokens       = 8
 	loginRoute            = "login"
 	refreshRoute          = "refresh"
@@ -27,11 +29,11 @@ func (handlers *Handlers) Login() http.Handler {
 		}
 		grant, err := handlers.config.Sessions.Login(request.Context(), input)
 		if errors.Is(err, session.ErrInvalidCredentials) {
-			writeProblem(writer, http.StatusUnauthorized, invalidGrantDetail)
+			httpproblem.Write(writer, http.StatusUnauthorized, invalidGrantDetail)
 			return
 		}
 		if errors.Is(err, session.ErrEmailNotVerified) {
-			writeProblem(writer, http.StatusForbidden, unverifiedEmailDetail)
+			httpproblem.Write(writer, http.StatusForbidden, unverifiedEmailDetail)
 			return
 		}
 		if err != nil {
@@ -44,18 +46,18 @@ func (handlers *Handlers) Login() http.Handler {
 	if handlers.config.LoginLimit != nil {
 		limited = handlers.config.LoginLimit(login)
 	}
-	return handlers.guard(requireJSONPost(limited))
+	return handlers.JSON(http.MethodPost, limited)
 }
 
 func (handlers *Handlers) Refresh() http.Handler {
 	handlers.requireBuilt()
 	refresh := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		cookies := request.CookiesNamed(handlers.config.RefreshCookieName)
-		if len(cookies) != 1 {
+		token, ok := handlers.RefreshToken(request)
+		if !ok {
 			handlers.rejectRefresh(writer)
 			return
 		}
-		grant, err := handlers.config.Sessions.Refresh(request.Context(), cookies[0].Value)
+		grant, err := handlers.config.Sessions.Refresh(request.Context(), token)
 		if errors.Is(err, session.ErrInvalidRefreshToken) {
 			handlers.rejectRefresh(writer)
 			if hasRevocationFailure(err) {
@@ -69,12 +71,12 @@ func (handlers *Handlers) Refresh() http.Handler {
 		}
 		handlers.writeGrant(writer, grant)
 	})
-	return handlers.guard(requireJSONPost(refresh))
+	return handlers.JSON(http.MethodPost, refresh)
 }
 
 func (handlers *Handlers) rejectRefresh(writer http.ResponseWriter) {
-	handlers.clearCookies(writer)
-	writeProblem(writer, http.StatusUnauthorized, invalidGrantDetail)
+	handlers.ClearCookies(writer)
+	httpproblem.Write(writer, http.StatusUnauthorized, invalidGrantDetail)
 }
 
 func hasRevocationFailure(err error) bool {
@@ -95,7 +97,7 @@ func (handlers *Handlers) Logout() http.Handler {
 			}
 			tokens = append(tokens, cookie.Value)
 			if len(tokens) > maxLogoutTokens {
-				writeProblem(writer, http.StatusBadRequest, "Too many refresh cookies")
+				httpproblem.Write(writer, http.StatusBadRequest, "Too many refresh cookies")
 				return
 			}
 		}
@@ -107,7 +109,7 @@ func (handlers *Handlers) Logout() http.Handler {
 		}
 		handlers.finishLogout(writer)
 	})
-	return handlers.guard(requireJSONPost(logout))
+	return handlers.JSON(http.MethodPost, logout)
 }
 
 func (handlers *Handlers) LogoutAll() http.Handler {
@@ -125,11 +127,11 @@ func (handlers *Handlers) LogoutAll() http.Handler {
 		}
 		handlers.finishLogout(writer)
 	})
-	return handlers.guard(requireJSONPost(handlers.RequireUser(logoutAll)))
+	return handlers.JSON(http.MethodPost, handlers.RequireUser(logoutAll))
 }
 
 func (handlers *Handlers) finishLogout(writer http.ResponseWriter) {
-	handlers.clearCookies(writer)
+	handlers.ClearCookies(writer)
 	writer.WriteHeader(http.StatusNoContent)
 }
 

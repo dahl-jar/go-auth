@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -109,6 +110,10 @@ func (transaction *credentialTx) LockUserByEmail(ctx context.Context, email stri
 
 func (transaction *credentialTx) LockUserByID(ctx context.Context, userID int64) (*credentials.StoredUser, error) {
 	return scanCredentialUser(transaction.tx.QueryRow(ctx, lockCredentialUser, userID))
+}
+
+func (transaction *credentialTx) TakeResetMailToken(ctx context.Context, userID int64, now time.Time) (bool, error) {
+	return takeMailToken(ctx, transaction.tx, "reset_mail:"+strconv.FormatInt(userID, 10), now)
 }
 
 func (transaction *credentialTx) LastResetAt(ctx context.Context, userID int64) (*time.Time, error) {

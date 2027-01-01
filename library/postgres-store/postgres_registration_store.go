@@ -162,6 +162,10 @@ func (transaction *registrationTx) LockEmail(ctx context.Context, email string) 
 	return &user, nil
 }
 
+func (transaction *registrationTx) TakeSignupMailToken(ctx context.Context, digest string, now time.Time) (bool, error) {
+	return takeMailToken(ctx, transaction.tx, "signup_mail:"+digest, now)
+}
+
 func (transaction *registrationTx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
 	var lastVerificationAt *time.Time
 	if err := transaction.tx.QueryRow(ctx, readLastVerification, email).Scan(&lastVerificationAt); err != nil {

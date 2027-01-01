@@ -16,6 +16,7 @@ import (
 	testsetup "github.com/dahl-jar/go-auth/library/internal/test-setup"
 	postgresstoretest "github.com/dahl-jar/go-auth/library/postgres-store/postgres-store-test"
 	ratelimit "github.com/dahl-jar/go-auth/library/rate-limit"
+	"github.com/dahl-jar/go-auth/library/session"
 	sessionhttp "github.com/dahl-jar/go-auth/library/session-http"
 )
 
@@ -26,19 +27,25 @@ func TestShouldIssueSessionCookies(t *testing.T) {
 
 	signedIn := sendRequest(t, fixture.client, loginRequest)
 
-	tokens := fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, time.Time{})
+	tokens := fixture.wantCookieGrant(t, signedIn, userID, time.Time{})
 	fixture.wantJar(t, protectedPath, map[string]string{accessName: tokens.access})
 	fixture.wantJar(t, refresh, map[string]string{accessName: tokens.access, refreshName: tokens.refreshToken})
 }
 
 func TestShouldRenewRememberedCookies(t *testing.T) {
-	fixture, userID, first, expires := rememberedSession(t)
+	fixture, userID, input := verifiedFixture(t)
+	input.Remember = true
+	expires := fixture.clock.Now().Add(idleLimit)
+	first := fixture.wantCookieGrant(t, fixture.post(t, loginPath, credentials(t, input)), userID, expires)
 	fixture.clock.Advance(time.Minute)
 
-	rotated := fixture.post(t, refresh)
-	renewed := fixture.post(t, refresh)
+	rotated := fixture.post(t, refresh, "")
+	renewed := fixture.post(t, refresh, "")
 
-	fixture.wantRememberedRotations(t, userID, expires.Add(time.Minute), first, rotated, renewed)
+	next := fixture.wantCookieGrant(t, rotated, userID, expires.Add(time.Minute))
+	last := fixture.wantCookieGrant(t, renewed, userID, expires.Add(time.Minute))
+	wantRotation(t, first, next)
+	wantRotation(t, next, last)
 }
 
 func customCookies() sessionhttp.Config {
@@ -49,12 +56,12 @@ func TestShouldRotateSessionCookies(t *testing.T) {
 	config := customCookies()
 	fixture := newFixture(t, config)
 	userID, input := fixture.seed(t, testsetup.VerifiedUser)
-	signedIn := login(t, fixture, fixture.client, input)
+	signedIn := fixture.post(t, loginPath, credentials(t, input))
 
-	rotated := fixture.post(t, refresh)
+	rotated := fixture.post(t, refresh, "")
 
-	first := fixture.wantCookieGrant(t, signedIn, userID, config, time.Time{})
-	next := fixture.wantCookieGrant(t, rotated, userID, config, time.Time{})
+	first := fixture.wantCookieGrant(t, signedIn, userID, time.Time{})
+	next := fixture.wantCookieGrant(t, rotated, userID, time.Time{})
 	wantRotation(t, first, next)
 }
 
@@ -99,14 +106,16 @@ func TestShouldClearInvalidRefreshCookies(t *testing.T) {
 func TestShouldClearCookiesWithoutAnActiveSession(t *testing.T) {
 	fixture := newFixture(t, sessionhttp.Config{})
 
-	loggedOut := fixture.post(t, logout)
+	loggedOut := fixture.post(t, logout, "")
 
 	wantLogout(t, loggedOut)
 	fixture.wantQuiet(t)
 }
 
 func TestShouldEndAllUserSessions(t *testing.T) {
-	fixture, first, second := twoSessions(t)
+	fixture, userID, input := verifiedFixture(t)
+	first := fixture.sessionWithCookies(t, userID, input)
+	second := fixture.sessionWithCookies(t, userID, input)
 	otherID, other := fixture.otherSession(t)
 	logoutRequest := fixture.withCookie(t, logoutAll, accessName, first.access)
 
@@ -144,11 +153,11 @@ func TestShouldHideSessionFailures(t *testing.T) {
 		t.Run("should hide closed pool on "+tc.route, func(t *testing.T) {
 			fixture := newFixture(t, sessionhttp.Config{})
 			request := fixture.withRoute(fixture.authenticatedRequest(t, tc.path), tc.route)
-			poolClosed := fixture.closedPool(t)
+			cause := testlocks.ClosePool(t, fixture.pool)
 
 			failed := serveRequest(fixture.routes, request)
 
-			fixture.wantHiddenFailure(t, failed, tc.route, poolClosed)
+			fixture.wantHiddenFailure(t, failed, tc.route, func(err error) bool { return errors.Is(err, cause) })
 		})
 	}
 	t.Run("should hide failed logout everywhere", func(t *testing.T) {
@@ -192,8 +201,7 @@ func TestShouldReportEndedRequests(t *testing.T) {
 			result := serveRequest(fixture.handlers.Logout(), request.WithContext(ctx))
 
 			row.want(t, result)
-			fixture.wantFailure(t, "logout", func(err error) bool { return errors.Is(err, row.failure) })
-			fixture.wantCallbackContext(t, "logout")
+			fixture.wantFailure(t, "logout", "logout", func(err error) bool { return errors.Is(err, row.failure) })
 		})
 	}
 }
@@ -236,7 +244,9 @@ func TestShouldReportFailedReplayRevocation(t *testing.T) {
 
 	fixture.handlers.Refresh().ServeHTTP(cancelOnWrite, replay)
 
-	fixture.wantReplayFailure(t, cancelOnWrite, userID)
+	got := response{cancelOnWrite.Code, cancelOnWrite.Header(), cancelOnWrite.Body.Bytes()}
+	wantProblem(t, got, http.StatusUnauthorized, invalid, &sessionhttp.Config{})
+	fixture.wantFailure(t, "refresh", userID, func(err error) bool { return errors.Is(err, session.ErrInvalidRefreshToken) && blockedRevocation(err) })
 }
 
 func TestShouldRejectDuplicateRefreshCookies(t *testing.T) {
@@ -302,12 +312,14 @@ func TestShouldCountLoginAfterRequestChecks(t *testing.T) {
 	handlers, _ := fixture.limitedHandlers(t)
 	loginHandler := handlers.Login()
 	body := credentials(t, input)
-	crossSite := clientRequest(t, fixture.crossSiteRequest(t, loginPath, body), firstPeer)
-	wrongMethod := clientRequest(t, newRequest(t, fixture, http.MethodGet, loginPath, ""), firstPeer)
-	wrongMedia := clientRequest(t, fixture.unsupportedRequest(t, input), firstPeer)
-	firstLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, body), firstPeer)
-	otherLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, other)), firstPeer)
-	secondLogin := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, body), secondPeer)
+	crossSite := fixture.crossSiteRequest(t, loginPath, body)
+	wrongMethod := newRequest(t, fixture, http.MethodGet, loginPath, "")
+	wrongMedia := newRequest(t, fixture, http.MethodPost, loginPath, body)
+	wrongMedia.Header.Set(contentType, "text/plain")
+	firstLogin := newRequest(t, fixture, http.MethodPost, loginPath, body)
+	otherLogin := newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, other))
+	secondLogin := newRequest(t, fixture, http.MethodPost, loginPath, body)
+	secondLogin.RemoteAddr = secondPeer
 
 	crossSiteResponse := serveRequest(loginHandler, crossSite)
 	wrongMethodResponse := serveRequest(loginHandler, wrongMethod)
@@ -316,35 +328,26 @@ func TestShouldCountLoginAfterRequestChecks(t *testing.T) {
 	denied := serveRequest(loginHandler, otherLogin)
 	independent := serveRequest(loginHandler, secondLogin)
 
-	if crossSiteResponse.status != http.StatusForbidden {
-		t.Fatalf("cross-site got %d, want 403", crossSiteResponse.status)
-	}
-	if wrongMethodResponse.status != http.StatusMethodNotAllowed {
-		t.Fatalf("GET got %d, want 405", wrongMethodResponse.status)
-	}
-	if wrongMediaResponse.status != http.StatusUnsupportedMediaType {
-		t.Fatalf("text/plain got %d, want 415", wrongMediaResponse.status)
-	}
+	wantStatus(t, crossSiteResponse, http.StatusForbidden)
+	wantStatus(t, wrongMethodResponse, http.StatusMethodNotAllowed)
+	wantStatus(t, wrongMediaResponse, http.StatusUnsupportedMediaType)
 	fixture.wantSessionGrant(t, signedIn, userID)
-	if denied.status != http.StatusTooManyRequests {
-		t.Fatalf("other account got %d, want 429", denied.status)
-	}
+	wantStatus(t, denied, http.StatusTooManyRequests)
 	fixture.wantSessionGrant(t, independent, userID)
 }
 
 func TestShouldLeaveOtherRoutesUnlimited(t *testing.T) {
 	fixture, userID, input := verifiedFixture(t)
 	handlers, service := fixture.limitedHandlers(t)
-	loginRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)), firstPeer)
-	signedIn := serveRequest(handlers.Login(), loginRequest)
-	tokens := fixture.wantCookieGrant(t, signedIn, userID, sessionhttp.Config{}, time.Time{})
+	signedIn := serveRequest(handlers.Login(), newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input)))
+	tokens := fixture.wantCookieGrant(t, signedIn, userID, time.Time{})
 	signup := service.Limit(ratelimit.ActionSignup)(new(recordingHandler))
 	protected := handlers.RequireUser(new(recordingHandler))
-	signupRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, signupPath, ""), firstPeer)
-	accessRequest := clientRequest(t, fixture.withCookie(t, protectedPath, accessName, tokens.access), firstPeer)
-	refreshRequest := clientRequest(t, fixture.withCookie(t, refresh, refreshName, tokens.refreshToken), firstPeer)
-	logoutAllRequest := clientRequest(t, fixture.withCookie(t, logoutAll, accessName, tokens.access), firstPeer)
-	logoutRequest := clientRequest(t, newRequest(t, fixture, http.MethodPost, logout, ""), firstPeer)
+	signupRequest := newRequest(t, fixture, http.MethodPost, signupPath, "")
+	accessRequest := fixture.withCookie(t, protectedPath, accessName, tokens.access)
+	refreshRequest := fixture.withCookie(t, refresh, refreshName, tokens.refreshToken)
+	logoutAllRequest := fixture.withCookie(t, logoutAll, accessName, tokens.access)
+	logoutRequest := newRequest(t, fixture, http.MethodPost, logout, "")
 
 	registered := serveRequest(signup, signupRequest)
 	accessed := serveRequest(protected, accessRequest)
@@ -352,10 +355,9 @@ func TestShouldLeaveOtherRoutesUnlimited(t *testing.T) {
 	loggedOutAll := serveRequest(handlers.LogoutAll(), logoutAllRequest)
 	loggedOut := serveRequest(handlers.Logout(), logoutRequest)
 
-	if registered.status != http.StatusNoContent || accessed.status != http.StatusNoContent {
-		t.Fatalf("signup %d, protected %d, want 204", registered.status, accessed.status)
-	}
-	wantGrant(t, renewed, userID)
+	wantStatus(t, registered, http.StatusNoContent)
+	wantStatus(t, accessed, http.StatusNoContent)
+	wantJSON(t, renewed, http.StatusOK, jsonType, fmt.Sprintf(`{"userId":%d}`, userID))
 	rotatedAccess, rotatedRefresh := wantCookies(t, renewed, sessionhttp.Config{}, time.Time{})
 	wantRotation(t, tokens, sessionTokens{rotatedAccess, rotatedRefresh})
 	wantLogout(t, loggedOutAll)

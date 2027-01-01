@@ -16,7 +16,20 @@ import (
 	opaquetoken "github.com/dahl-jar/go-auth/library/opaque-token"
 )
 
+const (
+	Resend = "resend"
+	Log    = "log"
+)
+
 type Config struct {
+	MailProvider              string
+	MailFrom                  string
+	AppName                   string
+	AppBaseURL                string
+	ResendAPIKey              []byte
+	TokenSealKey              []byte
+	PasswordMinLength         int
+	DeletionGracePeriod       time.Duration
 	DBHost                    string
 	DBName                    string
 	DBUsername                string
@@ -101,10 +114,14 @@ func Read(lookup func(string) (string, bool)) (Config, error) {
 		reader.problem("ACCESS_TOKEN_LIFETIME must be shorter than SESSION_IDLE_LIMIT")
 	}
 	config.FrontendOrigins = reader.origins()
+	reader.accounts(&config)
 	config.RoutePrefix = reader.prefix()
 	config.TrustedProxies = reader.proxies()
 	config.VisitorAddressHeader = reader.header()
 	config.PasswordHash = reader.choice("PASSWORD_HASH", defaultHash, defaultHash, "bcrypt")
+	if config.PasswordHash == "bcrypt" && config.PasswordMinLength > bcryptLimit {
+		reader.problem("PASSWORD_MIN_LENGTH must not exceed 72 for bcrypt")
+	}
 	config.PasswordChecksAtOnce = reader.number("PASSWORD_CHECKS_AT_ONCE", defaultChecks, maxCount)
 	config.ListenAddress = reader.address("LISTEN_ADDRESS", defaultListen)
 	config.MetricsAddress = reader.address("METRICS_ADDRESS", defaultMetrics)

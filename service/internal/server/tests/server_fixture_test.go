@@ -32,6 +32,8 @@ type fixture struct {
 	app, metrics string
 	cancel       context.CancelFunc
 	finish       func(*testing.T)
+	result       func() error
+	stopped      <-chan struct{}
 }
 
 func must(t *testing.T, err error) {
@@ -71,23 +73,78 @@ func listener(t *testing.T) net.Listener {
 
 func start(t *testing.T) *fixture {
 	t.Helper()
+	return startWithMail(t, nil, 0)
+}
+
+func startWithMail(t *testing.T, transport http.RoundTripper, interval time.Duration) *fixture {
+	t.Helper()
 	pool := postgresstoretest.NewPool(t)
 	config := settings.Config{
+		MailProvider: settings.Log, MailFrom: "mail@example.test", AppName: "Site", AppBaseURL: "https://example.test",
+		TokenSealKey: make([]byte, 32), PasswordMinLength: 8, DeletionGracePeriod: 720 * time.Hour,
 		JWTSecret: []byte(rand.Text() + rand.Text()), TokenHashKey: []byte(rand.Text() + rand.Text()),
 		JWTIssuer: "issuer", JWTAudience: "audience", AccessTokenLifetime: time.Minute,
 		PasswordHash: "bcrypt", PasswordChecksAtOnce: 1, RoutePrefix: "/accounts",
 		FrontendOrigins: []string{"https://example.test"}, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, VisitorAddressHeader: "Cf-Connecting-Ip",
 	}
-	service, err := server.New(config, pool, slog.New(slog.DiscardHandler))
+	rand.Read(config.TokenSealKey)
+	if transport != nil {
+		config.MailProvider = settings.Resend
+		config.ResendAPIKey = []byte(rand.Text())
+	}
+	service, err := server.New(config, pool, slog.New(slog.DiscardHandler), transport, interval)
 	must(t, err)
 	app, metrics := listener(t), listener(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- service.Serve(ctx, app, metrics) }()
-	result := sync.OnceValue(func() error { return <-done })
+	var serveErr error
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		serveErr = service.Serve(ctx, app, metrics)
+	}()
+	result := func() error {
+		select {
+		case <-stopped:
+			return serveErr
+		case <-time.After(requestTimeout):
+			return fmt.Errorf("server did not stop within %s", requestTimeout)
+		}
+	}
 	finish := func(t *testing.T) { t.Helper(); cancel(); must(t, result()) }
 	t.Cleanup(func() { finish(t) })
-	return &fixture{pool: pool, app: "http://" + app.Addr().String(), metrics: "http://" + metrics.Addr().String(), cancel: cancel, finish: finish}
+	return &fixture{pool: pool, app: "http://" + app.Addr().String(), metrics: "http://" + metrics.Addr().String(), cancel: cancel, finish: finish, result: result, stopped: stopped}
+}
+
+func (fixture *fixture) running() bool {
+	select {
+	case <-fixture.stopped:
+		return false
+	default:
+		return true
+	}
+}
+
+func (fixture *fixture) accountRequest(t *testing.T, method, route, body string, cookies []*http.Cookie) *http.Request {
+	t.Helper()
+	var payload io.Reader
+	if body != "" {
+		payload = strings.NewReader(body)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), method, fixture.app+route, payload)
+	must(t, err)
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	for _, cookie := range cookies {
+		if cookieMatchesPath(cookie.Path, route) {
+			request.AddCookie(cookie)
+		}
+	}
+	return request
+}
+
+func cookieMatchesPath(cookiePath, route string) bool {
+	return cookiePath == "/" || route == cookiePath || strings.HasPrefix(route, cookiePath+"/")
 }
 
 type reply struct {
