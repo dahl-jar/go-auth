@@ -91,9 +91,10 @@ func start(t *testing.T) *fixture {
 }
 
 type reply struct {
-	status int
-	body   string
-	err    error
+	status  int
+	body    string
+	cookies []*http.Cookie
+	err     error
 }
 
 func send(request *http.Request) reply {
@@ -104,7 +105,7 @@ func send(request *http.Request) reply {
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
-	return reply{status: response.StatusCode, body: string(body), err: err}
+	return reply{status: response.StatusCode, body: string(body), cookies: response.Cookies(), err: err}
 }
 
 func get(t *testing.T, address string) (int, string) {
@@ -151,23 +152,41 @@ func login(t *testing.T, address, visitor, forwarded string) int {
 	return response.status
 }
 
+func (fixture *fixture) readProfile(t *testing.T, cookies []*http.Cookie) reply {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fixture.app+"/accounts/profile", nil)
+	must(t, err)
+	for _, cookie := range cookies {
+		request.AddCookie(cookie)
+	}
+	response := send(request)
+	must(t, response.err)
+	return response
+}
+
+func (fixture *fixture) addUser(t *testing.T) (int64, string) {
+	t.Helper()
+	hasher, err := password.NewHasher(password.Config{WriteBcrypt: true})
+	must(t, err)
+	secret := rand.Text()
+	hash, err := hasher.Hash(t.Context(), secret)
+	must(t, err)
+	userID := postgresstoretest.InsertUser(t, fixture.pool, postgresstoretest.User{Username: "user", Email: "user@example.test", PasswordHash: hash, EmailVerified: true})
+	return userID, fmt.Sprintf(`{"identifier":"user","password":%q}`, secret)
+}
+
 func (fixture *fixture) blockLogin(t *testing.T) (int64, func(), <-chan reply) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), requestTimeout)
 	defer cancel()
-	hasher, err := password.NewHasher(password.Config{WriteBcrypt: true})
-	must(t, err)
-	secret := rand.Text()
-	hash, err := hasher.Hash(ctx, secret)
-	must(t, err)
-	userID := postgresstoretest.InsertUser(t, fixture.pool, postgresstoretest.User{Username: "user", Email: "user@example.test", PasswordHash: hash, EmailVerified: true})
+	userID, credentials := fixture.addUser(t)
 	transaction, err := fixture.pool.Begin(ctx)
 	must(t, err)
 	release := sync.OnceFunc(func() { must(t, transaction.Rollback(context.Background())) })
 	t.Cleanup(release)
 	_, err = transaction.Exec(ctx, "SELECT user_id FROM app_user WHERE user_id=$1 FOR UPDATE", userID)
 	must(t, err)
-	request := loginRequest(t, fixture.app+"/accounts/login", fmt.Sprintf(`{"identifier":"user","password":%q}`, secret))
+	request := loginRequest(t, fixture.app+"/accounts/login", credentials)
 	response := make(chan reply, 1)
 	go func() { response <- send(request) }()
 	waitForLogin(t, ctx, transaction)

@@ -78,7 +78,7 @@ func routes(config settings.Config, pool *pgxpool.Pool, handlers *sessionhttp.Ha
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "login"), handlers.Login())
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "refresh"), handlers.Refresh())
 	mux.Handle("POST "+path.Join(config.RoutePrefix, "logout"), handlers.Logout())
-	mux.Handle("GET "+path.Join(config.RoutePrefix, "me"), handlers.RequireUser(profile.NewHandler(pool, sessionhttp.UserID, logger)))
+	mux.Handle("GET "+path.Join(config.RoutePrefix, "profile"), handlers.RequireUser(profile.NewHandler(pool, sessionhttp.UserID, logger)))
 	mux.Handle("GET /readyz", ready(pool))
 	mux.HandleFunc("GET /healthz", func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) })
 	handler := middleware.VisitorAddress(config.TrustedProxies, config.VisitorAddressHeader)(mux)

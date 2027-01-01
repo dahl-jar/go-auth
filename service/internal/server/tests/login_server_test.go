@@ -34,6 +34,30 @@ func TestShouldSeparateReadinessFromHealth(t *testing.T) {
 	fixture.wantProbes(t, http.StatusServiceUnavailable)
 }
 
+func TestShouldServeProfileOnlyAtProfilePath(t *testing.T) {
+	fixture := start(t)
+
+	profileStatus, _ := get(t, fixture.app+"/accounts/profile")
+	meStatus, _ := get(t, fixture.app+"/accounts/me")
+
+	wantStatus(t, profileStatus, http.StatusUnauthorized)
+	wantStatus(t, meStatus, http.StatusNotFound)
+}
+
+func TestShouldReturnProfileAfterLogin(t *testing.T) {
+	fixture := start(t)
+	_, credentials := fixture.addUser(t)
+	session := send(loginRequest(t, fixture.app+"/accounts/login", credentials))
+	must(t, session.err)
+
+	profile := fixture.readProfile(t, session.cookies)
+
+	wantStatus(t, profile.status, http.StatusOK)
+	if profile.body != `{"data":{"username":"user","email":"user@example.test","emailVerified":true}}` {
+		t.Fatalf("profile = %q", profile.body)
+	}
+}
+
 func TestShouldKeepMetricsOffPublicPort(t *testing.T) {
 	fixture := start(t)
 	for _, path := range []string{"/missing", "/other"} {
