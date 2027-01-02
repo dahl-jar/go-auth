@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -208,12 +207,6 @@ func (fixture sessionFixture) revokeUserRefreshTokens(ctx context.Context, userI
 	})
 }
 
-type rotationResult struct {
-	insertedID int64
-	replacedBy *int64
-	err        error
-}
-
 func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, successor string, rotationTime time.Time) (int64, error) {
 	var insertedID int64
 	err := store.InTransaction(ctx, func(transaction session.Tx) error {
@@ -235,43 +228,4 @@ func rotateRefreshToken(ctx context.Context, store session.Store, tokenHash, suc
 		return 0, err
 	}
 	return insertedID, nil
-}
-
-type rotationAttempt struct {
-	rotationResult
-	tokenHash string
-}
-
-func rotateConcurrently(rotate func(string) rotationResult) (rotationAttempt, rotationAttempt) {
-	start := make(chan struct{})
-	var ready sync.WaitGroup
-	results := make(chan rotationAttempt, mocks.Contenders)
-	ready.Add(mocks.Contenders)
-	for range mocks.Contenders {
-		go func() {
-			tokenHash := rand.Text()
-			ready.Done()
-			<-start
-			results <- rotationAttempt{rotate(tokenHash), tokenHash}
-		}()
-	}
-	ready.Wait()
-	close(start)
-	return <-results, <-results
-}
-
-func (fixture sessionFixture) wantSingleRotation(t *testing.T, token testrows.RefreshTokenRow, winner, loser rotationAttempt) {
-	t.Helper()
-	testlogs.Must(t, winner.err)
-	testlogs.Must(t, loser.err)
-	if winner.insertedID == 0 {
-		winner, loser = loser, winner
-	}
-	if winner.insertedID <= 0 || winner.replacedBy != nil || loser.insertedID != 0 || loser.replacedBy == nil || *loser.replacedBy != winner.insertedID {
-		t.Fatal("expected one linked rotation")
-	}
-	next := testrows.RefreshTokenRow{ID: winner.insertedID, UserID: token.UserID, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID}
-	next.TokenHash, next.IssuedAt = winner.tokenHash, rotationTime
-	token.RevokedAt, token.ReplacedBy = &rotationTime, &next.ID
-	fixture.wantTokens(t, token, next)
 }
