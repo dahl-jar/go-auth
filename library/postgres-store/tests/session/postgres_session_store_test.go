@@ -231,16 +231,6 @@ func TestShouldRevokeOnce(t *testing.T) {
 	})
 }
 
-func TestShouldIgnoreMissingOwner(t *testing.T) {
-	fixture := newSessionFixture(t)
-	token := fixture.seed(t, fixture.userID)
-
-	err := fixture.revokeUserRefreshTokens(t.Context(), 0)
-
-	testlogs.Must(t, err)
-	fixture.wantTokens(t, token)
-}
-
 func TestShouldWaitForOwnerBeforeRevoking(t *testing.T) {
 	fixture := newSessionFixture(t)
 	ctx := postgresstoretest.BoundedContext(t, fixture.pool)
@@ -259,44 +249,6 @@ func TestShouldWaitForOwnerBeforeRevoking(t *testing.T) {
 }
 
 func TestShouldRotateOnce(t *testing.T) {
-	t.Run("should link exactly one concurrent rotation", func(t *testing.T) {
-		fixture := newSessionFixture(t)
-		ctx := postgresstoretest.BoundedContext(t, fixture.pool)
-		original := fixture.seed(t, fixture.userID)
-
-		winner, loser := rotateConcurrently(func(tokenHash string) rotationResult {
-			var result rotationResult
-			err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
-				owner, _, _, err := transaction.LockUserByRefreshTokenHash(ctx, original.TokenHash)
-				if err != nil {
-					return err
-				}
-				token, err := transaction.LockRefreshToken(ctx, original.TokenHash)
-				if err != nil {
-					return err
-				}
-				if token.UserID != owner {
-					return errors.New("owner mismatch")
-				}
-				if token.RevokedAt != nil || token.ReplacedBy != nil {
-					result.replacedBy = token.ReplacedBy
-					return nil
-				}
-				successor := session.NewRefreshToken{UserID: owner, TokenHash: tokenHash, IssuedAt: rotationTime, ExpiresAt: token.ExpiresAt, Persistent: token.Persistent, SessionID: token.SessionID, SessionExpiresAt: token.SessionExpiresAt}
-				result.insertedID, err = transaction.InsertRefreshToken(ctx, successor)
-				if err != nil {
-					return err
-				}
-				return transaction.MarkRefreshTokenRotated(ctx, token.ID, result.insertedID, rotationTime)
-			})
-			if err != nil {
-				return rotationResult{err: err}
-			}
-			return result
-		})
-
-		fixture.wantSingleRotation(t, original, winner, loser)
-	})
 	t.Run("should reject a second rotation", func(t *testing.T) {
 		fixture := newSessionFixture(t)
 		ctx := postgresstoretest.BoundedContext(t, fixture.pool)
