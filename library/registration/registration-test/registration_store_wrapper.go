@@ -94,6 +94,10 @@ func (transaction *tx) MarkNotice(ctx context.Context, userID int64, timestamp t
 	return transaction.real.MarkNotice(ctx, userID, timestamp)
 }
 
+func (transaction *tx) TakeSignupMailToken(ctx context.Context, digest string, now time.Time) (bool, error) {
+	return transaction.real.TakeSignupMailToken(ctx, digest, now)
+}
+
 func (transaction *tx) LastVerificationAt(ctx context.Context, email string) (*time.Time, error) {
 	return transaction.real.LastVerificationAt(ctx, email)
 }

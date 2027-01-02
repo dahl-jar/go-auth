@@ -74,6 +74,8 @@ func TestShouldTraceFailedRequests(t *testing.T) {
 		{"should replace malformed request ID", http.MethodPost, "/login", []string{"bad!"}, "/login", "POST", 429},
 		{"should replace multiple request IDs", http.MethodPost, "/login", []string{"one", "two"}, "/login", "POST", 429},
 		{"should hide unknown path", http.MethodGet, "/" + privateValue, nil, "unknown", "GET", 404},
+		{"should keep PUT method label", http.MethodPut, "/login", nil, "unknown", "PUT", 405},
+		{"should keep DELETE method label", http.MethodDelete, "/login", nil, "unknown", "DELETE", 405},
 		{"should group unknown methods as OTHER", privateValue, "/login", nil, "unknown", "OTHER", 405},
 	} {
 		t.Run(input.name, func(t *testing.T) {

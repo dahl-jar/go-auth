@@ -2,19 +2,25 @@ package settingstests
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dahl-jar/go-auth/service/internal/settings"
 )
 
 func environment() map[string]string {
+	key := make([]byte, 32)
+	rand.Read(key)
 	return map[string]string{
-		"DB_HOST": "localhost", "DB_NAME": "auth", "DB_USERNAME": "user", "DB_PASSWORD": rand.Text(),
+		"MAIL_PROVIDER": "log", "MAIL_FROM": "sender@example.test", "APP_NAME": "Books", "APP_BASE_URL": "http://localhost:8080",
+		"TOKEN_SEAL_KEY": base64.StdEncoding.EncodeToString(key),
+		"DB_HOST":        "localhost", "DB_NAME": "auth", "DB_USERNAME": "user", "DB_PASSWORD": rand.Text(),
 		"JWT_SECRET": rand.Text() + rand.Text(), "TOKEN_HASH_KEY": rand.Text() + rand.Text(),
 		"JWT_ISSUER": "issuer", "JWT_AUDIENCE": "audience", "FRONTEND_ORIGINS": "https://example.test",
 	}
@@ -41,14 +47,25 @@ func TestShouldListAllInvalidSettings(t *testing.T) {
 		{"should reject an origin with its default port", map[string]string{"FRONTEND_ORIGINS": "https://example.test:443"}, "FRONTEND_ORIGINS must use lowercase hosts without a default port"},
 		{"should reject an origin with uppercase letters", map[string]string{"FRONTEND_ORIGINS": "https://Example.test"}, "FRONTEND_ORIGINS must use lowercase hosts without a default port"},
 		{"should reject shared metrics and login address", map[string]string{"METRICS_ADDRESS": ":8080"}, "METRICS_ADDRESS must differ from LISTEN_ADDRESS"},
+		{"should reject insecure delivery and short seal key", map[string]string{"MAIL_PROVIDER": "resend", "RESEND_API_KEY": rand.Text(), "TOKEN_SEAL_KEY": "YQ=="}, "APP_BASE_URL must be a canonical site origin using HTTPS for resend; TOKEN_SEAL_KEY must encode 32 bytes in base64"},
+		{"should reject unsafe mail settings", map[string]string{"MAIL_PROVIDER": "resend", "RESEND_API_KEY": "a b", "MAIL_FROM": "Books <sender@example.test>", "APP_NAME": "a\nb", "APP_BASE_URL": "https://Books.test"}, "RESEND_API_KEY must contain printable non-space ASCII; MAIL_FROM must be a single bare address; APP_NAME must be single-line text; APP_BASE_URL must be a canonical site origin using HTTPS for resend"},
+		{"should reject a bcrypt minimum above 72", map[string]string{"PASSWORD_HASH": "bcrypt", "PASSWORD_MIN_LENGTH": "73"}, "PASSWORD_MIN_LENGTH must not exceed 72 for bcrypt"},
+		{"should accept an Argon2id minimum of 128", map[string]string{"PASSWORD_HASH": "argon2id", "PASSWORD_MIN_LENGTH": "128"}, ""},
+		{"should reject unsafe account limits", map[string]string{"PASSWORD_MIN_LENGTH": "7", "DELETION_GRACE_PERIOD": "721h"}, "PASSWORD_MIN_LENGTH must be an integer from 8 to 128; DELETION_GRACE_PERIOD must be a duration from 1s to 720h"},
 		{"should reject blank options", map[string]string{"DB_PORT": " ", "SESSION_LIFETIME": "", "PASSWORD_HASH": "", "LISTEN_ADDRESS": ""}, "DB_PORT must not be empty; SESSION_LIFETIME must not be empty; PASSWORD_HASH must not be empty; LISTEN_ADDRESS must not be empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			values := environment()
 			maps.Copy(values, tc.changes)
 
-			_, err := read(values)
+			config, err := read(values)
 
+			if tc.problems == "" {
+				if err != nil || config.PasswordMinLength != 128 {
+					t.Fatalf("password minimum = %d, error = %v, want 128", config.PasswordMinLength, err)
+				}
+				return
+			}
 			if err == nil || err.Error() != "invalid settings: "+tc.problems {
 				t.Fatalf("settings error = %v, want %s", err, tc.problems)
 			}
@@ -86,5 +103,19 @@ func TestShouldHideSettingsSecrets(t *testing.T) {
 
 	if formatted != "[redacted]" || !logged.Equal(slog.StringValue("[redacted]")) {
 		t.Fatal("settings exposed in formatted output or logs")
+	}
+}
+
+func TestShouldApplyAccountDefaults(t *testing.T) {
+	values := environment()
+	values["RESEND_API_KEY"] = "ignored"
+
+	config, err := read(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if config.PasswordMinLength != 0 || config.DeletionGracePeriod != 720*time.Hour || len(config.ResendAPIKey) != 0 || base64.StdEncoding.EncodeToString(config.TokenSealKey) != values["TOKEN_SEAL_KEY"] {
+		t.Fatal("unexpected account defaults or seal key")
 	}
 }

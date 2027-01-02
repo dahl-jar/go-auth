@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	accesstoken "github.com/dahl-jar/go-auth/library/access-token"
+	httpproblem "github.com/dahl-jar/go-auth/library/internal/http-problem"
 )
 
 const invalidAccessToken = "invalid access token"
@@ -15,7 +16,7 @@ type userIDKey struct{}
 func (handlers *Handlers) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if err := handlers.crossOrigin.Check(request); err != nil {
-			writeProblem(writer, http.StatusForbidden, "Cross-origin request refused")
+			httpproblem.Write(writer, http.StatusForbidden, "Cross-origin request refused")
 			return
 		}
 
@@ -57,7 +58,7 @@ func (handlers *Handlers) RequireUser(next http.Handler) http.Handler {
 
 func (handlers *Handlers) refuseAccess(writer http.ResponseWriter, request *http.Request, reason string) {
 	handlers.config.Logger.DebugContext(request.Context(), "refused request", "reason", reason)
-	writeProblem(writer, http.StatusUnauthorized, "Authentication required")
+	httpproblem.Write(writer, http.StatusUnauthorized, "Authentication required")
 }
 
 func UserID(ctx context.Context) (int64, bool) {

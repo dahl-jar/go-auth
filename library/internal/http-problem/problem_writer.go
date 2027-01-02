@@ -6,6 +6,8 @@ import (
 )
 
 const (
+	challengeHeader     = "WWW-Authenticate"
+	sessionChallenge    = "Session"
 	blankType           = "about:blank"
 	contentTypeHeader   = "Content-Type"
 	problemMediaType    = "application/problem+json"
@@ -29,6 +31,9 @@ func Write(writer http.ResponseWriter, status int, detail string) {
 		Detail: detail,
 	})
 	header := writer.Header()
+	if status == http.StatusUnauthorized {
+		header.Set(challengeHeader, sessionChallenge)
+	}
 	header.Set(contentTypeHeader, problemMediaType)
 	header.Set(cacheControlHeader, cachePolicy)
 	writer.WriteHeader(status)

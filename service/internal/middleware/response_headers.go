@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	allowedMethods = "GET, POST, OPTIONS"
+	allowedMethods = "GET, POST, PUT, DELETE, OPTIONS"
 	allowedHeaders = "Authorization, Content-Type, X-Request-Id"
 	exposedHeaders = "X-Request-Id, Retry-After"
 	preflightAge   = "3600"

@@ -2,7 +2,7 @@
 
 ## Login service
 
-The login service runs login, refresh, logout and the profile of the signed-in user as one program. Set the environment variables from [service/internal/settings](../service/internal/settings) and start it:
+The login service handles session and account routes. Set the environment variables from [service/internal/settings](../service/internal/settings) and start it:
 
 ```sh
 cd service && go run ./cmd/login-service
@@ -37,8 +37,6 @@ mux.Handle("/session/logout", handlers.Logout())
 mux.Handle("/me", handlers.RequireUser(currentUser))
 ```
 
-For signup, password and account deletion routes, call the services in `registration` and `credentials`, and wrap each handler with `limits.Limit` after the origin and method checks. These services queue their mail, which `outbox.NewRelay` sends after the application calls `Run(ctx)`.
-
-Give the client the same answer to a signup or password reset whether or not the account exists, because an error can reveal it. Log the error on the server.
+Use `account-http` with `session-http` and the limiter. Include the password route in `RefreshPath`. Run the outbox relay to send mail.
 
 Schedule the `PurgeExpired` and `PurgeDeleted` calls of the services, otherwise expired rows stay in the database.

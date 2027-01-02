@@ -123,7 +123,7 @@ func AccessLog(logger *slog.Logger, observe func(route, method string, status in
 				route := requestRoute(request.Pattern)
 				method := request.Method
 				switch method {
-				case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions:
+				case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodOptions:
 				default:
 					method = otherMethod
 				}

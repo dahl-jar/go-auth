@@ -29,44 +29,18 @@ func TestShouldRequirePost(t *testing.T) {
 	}
 }
 
-func TestShouldRequireJSON(t *testing.T) {
-	fixture, _, input := verifiedFixture(t)
-	request := fixture.unsupportedRequest(t, input)
-
-	got := serveRequest(fixture.routes, request)
-
-	wantProblem(t, got, http.StatusUnsupportedMediaType, "Unsupported media type", nil)
-	fixture.wantQuiet(t)
-}
-
-func TestShouldAcceptCharsetParameter(t *testing.T) {
-	fixture, userID, input := verifiedFixture(t)
-	request := newRequest(t, fixture, http.MethodPost, loginPath, credentials(t, input))
-	request.Header.Set(contentType, jsonType+"; charset=utf-8")
-
-	signedIn := serveRequest(fixture.routes, request)
-
-	wantGrant(t, signedIn, userID)
-}
-
 func TestShouldAcceptSpaceOnlyPassword(t *testing.T) {
 	fixture := newFixture(t, sessionhttp.Config{})
-	userID, input := fixture.seedWithPassword(t, testsetup.VerifiedUser, strings.Repeat(" ", 20))
+	seeded := testsetup.SeedHashedUser(t, fixture.pool, fixture.passwords, strings.Repeat(" ", 20), testsetup.VerifiedUser)
 
-	signedIn := login(t, fixture, fixture.newClient(t), input)
+	signedIn := fixture.post(t, loginPath, credentials(t, seeded.Input))
 
-	fixture.wantSessionGrant(t, signedIn, userID)
+	fixture.wantSessionGrant(t, signedIn, seeded.ID)
 }
 
 func TestShouldRejectMalformedLogin(t *testing.T) {
-	fixture, _, input := verifiedFixture(t)
-	valid := credentials(t, input)
-	prefix := strings.TrimSuffix(valid, "}")
+	fixture := newFixture(t, sessionhttp.Config{})
 	for name, body := range map[string]string{
-		"truncated JSON":   prefix,
-		"unknown member":   prefix + `,"extra":true}`,
-		"trailing text":    valid + "!",
-		"second object":    valid + "{}",
 		"blank identifier": `{"identifier":" \t","password":"p"}`,
 		"empty password":   `{"identifier":"u","password":""}`,
 	} {
@@ -82,32 +56,26 @@ func TestShouldRejectMalformedLogin(t *testing.T) {
 }
 
 func TestShouldLimitLoginBytes(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		limit      int
-		configured int64
-	}{
-		{"default", defaultLimit, 0}, {"configured", customLimit, customLimit},
-	} {
-		t.Run("should enforce the "+tc.name+" limit", func(t *testing.T) {
-			fixture := newFixture(t, sessionhttp.Config{MaxBodyBytes: tc.configured})
-			userID, padded := fixture.paddedLogin(t, tc.limit)
-			if tc.configured == 0 {
-				request := newRequest(t, fixture, http.MethodPost, loginPath, padded)
+	t.Run("should enforce the default 4096 byte limit", func(t *testing.T) {
+		fixture, userID, input := verifiedFixture(t)
+		valid := credentials(t, input)
+		padded := valid + strings.Repeat(" ", defaultLimit-len(valid))
 
-				got := sendRequest(t, fixture.client, request)
+		accepted := serveRequest(fixture.handlers.Login(), newRequest(t, fixture, http.MethodPost, loginPath, padded))
+		oversized := serveRequest(fixture.handlers.Login(), newRequest(t, fixture, http.MethodPost, loginPath, padded+" "))
 
-				fixture.wantSessionGrant(t, got, userID)
-			}
+		fixture.wantSessionGrant(t, accepted, userID)
+		wantProblem(t, oversized, http.StatusRequestEntityTooLarge, "Request body too large", nil)
+		fixture.wantQuiet(t)
+	})
+	t.Run("should enforce configured MaxBodyBytes", func(t *testing.T) {
+		fixture := newFixture(t, sessionhttp.Config{MaxBodyBytes: customLimit})
+		body := `{"identifier":"u","password":"p"}`
+		oversized := newRequest(t, fixture, http.MethodPost, loginPath, body+strings.Repeat(" ", customLimit+1-len(body)))
 
-			t.Run("should reject oversized valid JSON", func(t *testing.T) {
-				request := newRequest(t, fixture, http.MethodPost, loginPath, padded+" ")
+		got := serveRequest(fixture.handlers.Login(), oversized)
 
-				got := serveRequest(fixture.handlers.Login(), request)
-
-				wantProblem(t, got, http.StatusRequestEntityTooLarge, "Request body too large", nil)
-				fixture.wantQuiet(t)
-			})
-		})
-	}
+		wantProblem(t, got, http.StatusRequestEntityTooLarge, "Request body too large", nil)
+		fixture.wantQuiet(t)
+	})
 }

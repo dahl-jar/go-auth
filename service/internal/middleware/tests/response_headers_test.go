@@ -18,20 +18,29 @@ const (
 )
 
 func TestShouldAllowFrontendPreflight(t *testing.T) {
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/login", nil)
-	request.Header.Set("Origin", frontend)
-	request.Header.Set(requestMethod, http.MethodPost)
-	request.Header.Set(requestHeaders, "authorization, content-type")
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		t.Run("should allow "+method, func(t *testing.T) {
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/login", nil)
+			request.Header.Set("Origin", frontend)
+			request.Header.Set(requestMethod, method)
+			request.Header.Set(requestHeaders, "authorization, content-type")
 
-	answer := browserAnswer(request)
+			answer := browserAnswer(request)
 
+			wantPreflight(t, answer)
+		})
+	}
+}
+
+func wantPreflight(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
 	if answer.Code != http.StatusNoContent || !slices.Equal(answer.Header().Values("Vary"), []string{"Origin", requestMethod, requestHeaders}) {
 		t.Fatalf("preflight: %d %v", answer.Code, answer.Header())
 	}
 	wantHeaders(t, answer.Header(), map[string]string{
 		"Access-Control-Allow-Origin":      frontend,
 		"Access-Control-Allow-Credentials": "true",
-		"Access-Control-Allow-Methods":     "GET, POST, OPTIONS",
+		"Access-Control-Allow-Methods":     "GET, POST, PUT, DELETE, OPTIONS",
 		"Access-Control-Allow-Headers":     "Authorization, Content-Type, X-Request-Id",
 		"Access-Control-Max-Age":           "3600",
 	})
@@ -43,7 +52,7 @@ func TestShouldDenyInvalidPreflight(t *testing.T) {
 		headers              []string
 	}{
 		{"foreign origin", foreign, http.MethodPost, nil},
-		{"unsupported method", frontend, http.MethodDelete, nil},
+		{"unsupported method", frontend, http.MethodPatch, nil},
 		{"extra header", frontend, http.MethodPost, []string{"Authorization", "Content-Type, Extra"}},
 		{"empty element", frontend, http.MethodPost, []string{"Authorization,"}},
 	} {
