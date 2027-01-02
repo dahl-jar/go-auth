@@ -253,13 +253,22 @@ func TestShouldRotateOnce(t *testing.T) {
 		fixture := newSessionFixture(t)
 		ctx := postgresstoretest.BoundedContext(t, fixture.pool)
 		original, next := fixture.rotatedPair(t)
+		var stored session.StoredRefreshToken
 
 		err := fixture.store.InTransaction(ctx, func(transaction session.Tx) error {
+			var err error
+			stored, err = transaction.LockRefreshToken(ctx, original.TokenHash)
+			if err != nil {
+				return err
+			}
 			return transaction.MarkRefreshTokenRotated(ctx, original.ID, next.ID, revocationTime)
 		})
 
 		if !errors.Is(err, session.ErrRefreshTokenNotFound) {
 			t.Errorf("second rotation: %v", err)
+		}
+		if stored.UserID != original.UserID || stored.ReplacedBy == nil || *stored.ReplacedBy != next.ID {
+			t.Error("expected the owner and the successor of the rotated token")
 		}
 		fixture.wantTokens(t, original, next)
 	})
