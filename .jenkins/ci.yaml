@@ -8,3 +8,10 @@ program: service/cmd/login-service
   push:
     ci:
       - '**'
+    deploy:
+      - main
+
+things:
+  - name: app
+    paths:
+      - '**'
