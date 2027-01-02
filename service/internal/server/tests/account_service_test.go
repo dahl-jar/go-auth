@@ -124,6 +124,19 @@ func TestShouldMountAccountRoutes(t *testing.T) {
 	}
 }
 
+func TestShouldListProfileMethods(t *testing.T) {
+	t.Parallel()
+	fixture := start(t)
+
+	response := send(fixture.accountRequest(t, http.MethodPatch, "/accounts/profile", "", nil))
+
+	must(t, response.err)
+	wantStatus(t, response.status, http.StatusMethodNotAllowed)
+	if response.allow != "DELETE, GET, HEAD" {
+		t.Fatalf("Allow = %q", response.allow)
+	}
+}
+
 func register(t *testing.T, status int, body string) (*fixture, *mailbox, func()) {
 	t.Helper()
 	box := newMailbox(status, body)

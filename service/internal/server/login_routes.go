@@ -101,7 +101,7 @@ func routes(config settings.Config, pool *pgxpool.Pool, handlers *sessionhttp.Ha
 	mux.Handle(path.Join(config.RoutePrefix, "forgot-password"), accounts.ForgotPassword())
 	mux.Handle(path.Join(config.RoutePrefix, "reset-password"), accounts.ResetPassword())
 	mux.Handle(path.Join(config.RoutePrefix, "password"), accounts.ChangePassword())
-	mux.Handle(path.Join(config.RoutePrefix, "profile"), accounts.DeleteProfile())
+	mux.Handle("DELETE "+path.Join(config.RoutePrefix, "profile"), accounts.DeleteAccount())
 	mux.Handle("GET /readyz", ready(pool))
 	mux.HandleFunc("GET /healthz", func(writer http.ResponseWriter, _ *http.Request) { writer.WriteHeader(http.StatusOK) })
 	handler := middleware.VisitorAddress(config.TrustedProxies, config.VisitorAddressHeader)(mux)

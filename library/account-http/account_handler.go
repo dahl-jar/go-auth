@@ -166,7 +166,7 @@ func (handlers *Handlers) ChangePassword() http.Handler {
 	return handlers.route(http.MethodPut, action, sessions.RequireUser(next))
 }
 
-func (handlers *Handlers) DeleteProfile() http.Handler {
+func (handlers *Handlers) DeleteAccount() http.Handler {
 	const action = ratelimit.ActionAccountDeletion
 	sessions := handlers.config.Sessions
 	next := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

@@ -150,6 +150,7 @@ func cookieMatchesPath(cookiePath, route string) bool {
 type reply struct {
 	status  int
 	body    string
+	allow   string
 	cookies []*http.Cookie
 	err     error
 }
@@ -162,7 +163,7 @@ func send(request *http.Request) reply {
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
-	return reply{status: response.StatusCode, body: string(body), cookies: response.Cookies(), err: err}
+	return reply{status: response.StatusCode, body: string(body), allow: response.Header.Get("Allow"), cookies: response.Cookies(), err: err}
 }
 
 func get(t *testing.T, address string) (int, string) {

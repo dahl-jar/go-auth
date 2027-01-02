@@ -41,7 +41,7 @@ func TestShouldLimitAccountRequestsAfterOriginAndJSON(t *testing.T) {
 		{"forgot-password", http.MethodPost, handlers.ForgotPassword(), 3, "300", 400, malformed},
 		{"reset-password", http.MethodPost, handlers.ResetPassword(), 5, "60", 400, malformed},
 		{"password", http.MethodPut, handlers.ChangePassword(), 5, "60", 401, authentication},
-		{"profile", http.MethodDelete, handlers.DeleteProfile(), 5, "60", 401, authentication},
+		{"profile", http.MethodDelete, handlers.DeleteAccount(), 5, "60", 401, authentication},
 	} {
 		t.Run("should return 429 after the limit for "+tc.name, func(t *testing.T) {
 			request := func(method, media string) *http.Request {
@@ -213,7 +213,7 @@ func TestShouldExpireBothCookies(t *testing.T) {
 		return fixture.send(t.Context(), fixture.handlers.ResetPassword(), http.MethodPost, body)
 	}
 	remove := func(body string) *httptest.ResponseRecorder {
-		return fixture.send(t.Context(), fixture.handlers.DeleteProfile(), http.MethodDelete, body)
+		return fixture.send(t.Context(), fixture.handlers.DeleteAccount(), http.MethodDelete, body)
 	}
 
 	invalid := reset("wrong", fixture.New)
